@@ -25,10 +25,9 @@ BuildRequires:  desktop-file-utils
 BuildRequires:  appstream
 BuildRequires:  systemd-rpm-macros
 
-Requires:       python3-gobject
+# The settings app: PySide6 with Qt Quick (QtQuick, Controls, Shapes, Effects, Dialogs)
+Requires:       python3-pyside6
 Requires:       python3-evdev
-Requires:       gtk4
-Requires:       libadwaita >= 1.6
 Requires:       hicolor-icon-theme
 # Tools the daemon runs for notifications, apps, files and pasting text
 Requires:       /usr/bin/notify-send
@@ -41,8 +40,8 @@ Recommends:     ptyxis
 A small per-user daemon grabs the SDINNOVATION SIDE-KEYBOARD (USB 0816:246f)
 and runs the action bound to each key and wheel direction: shortcuts, text,
 commands, apps, terminals, layer switches or chains of steps. The Macropad
-app (GTK 4 / libadwaita) edits the bindings and can store shortcuts in the
-pad's own memory.
+app (Qt Quick) edits the bindings and can store shortcuts in the pad's own
+memory.
 
 %prep
 %autosetup -n %{name}-%{version}
@@ -75,7 +74,9 @@ install -Dpm 0644 %{SOURCE1} %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
 appstreamcli validate --no-net --explain %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
-PYTHONPATH=%{buildroot}%{_datadir}/%{name} /usr/bin/python3 -c "import macropad.config, macropad.keys, macropad.board"
+PYTHONPATH=%{buildroot}%{_datadir}/%{name} /usr/bin/python3 -c "import macropad.config, macropad.keys, macropad.board, macropad.gui.model, macropad.gui.desktop_apps"
+test -f %{buildroot}%{_datadir}/%{name}/macropad/gui/qml/Main.qml
+test -f %{buildroot}%{_datadir}/%{name}/macropad/gui/qml/Macropad/qmldir
 
 %post
 %systemd_user_post macropad.service
@@ -121,6 +122,8 @@ fi
 * Wed Nov 04 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.1.0-1
 - One package for every Fedora release: installed under /usr/share/macropad, runs on any Python 3
 - Signed packages and repository metadata; the package installs its own repository file and key
+- New settings app built with Qt Quick (PySide6) in the audius look: follows the GNOME
+  dark/light style and accent colour, replaces the GTK 4 / libadwaita app
 
 * Wed Nov 04 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.0.1-1
 - Build for Fedora 45 (Python 3.15) as well as Fedora 44

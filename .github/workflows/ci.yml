@@ -39,8 +39,8 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          dnf install -y rpm-build rpmdevtools rpmlint python3 python3-gobject \
-            python3-evdev gtk4 libadwaita desktop-file-utils appstream systemd-rpm-macros \
+          dnf install -y rpm-build rpmdevtools rpmlint python3 python3-pyside6 \
+            python3-evdev desktop-file-utils appstream systemd-rpm-macros \
             tar gnupg2
 
       # The only step that sees the signing secret, before any project code
@@ -67,6 +67,20 @@ jobs:
       # ---- Tests ----
       - name: Syntax check
         run: python3 -m compileall -q macropad
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -t . -v
+
+      # Loads the whole Qt Quick window headless, walks every key, action type,
+      # chain step and dialog, and fails on any QML warning or Python error.
+      - name: Settings app self-test (offscreen)
+        shell: bash
+        run: |
+          export XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d)
+          QT_QPA_PLATFORM=offscreen python3 -m macropad.gui.app --selftest 2>&1 | tee selftest.log
+          if grep -E '^qml: |\.qml:[0-9]+' selftest.log; then
+            echo "::error::QML warnings at startup"; exit 1
+          fi
 
       - name: Build RPM
         id: rpm
@@ -176,3 +190,6 @@ jobs:
         run: |
           /usr/bin/python3 -sP -c 'import sys; sys.path.insert(0, "/usr/share/macropad"); import macropad.config, macropad.keys, macropad.board, macropad.daemon'
           head -n1 /usr/bin/macropad-settings | grep -qx '#!/usr/bin/python3 -sP'
+          # The installed settings app opens headless with no QML warnings.
+          export XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d)
+          QT_QPA_PLATFORM=offscreen macropad-settings --selftest

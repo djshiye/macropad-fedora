@@ -5,6 +5,12 @@ Rebind the 6 keys + scroll wheel of the SDINNOVATION SIDE-KEYBOARD (USB `0816:24
 A small daemon grabs the pad exclusively (its original keys no longer reach apps) and runs
 the action you assigned instead. The **Macropad** app (in the app grid) edits the bindings.
 
+![Macropad settings, dark](docs/screenshots/main-dark.png)
+
+The app follows GNOME's dark/light style and accent colour (and the Liquid Glass theme's colours
+when `~/.config/liquid-glass/tokens-*.json` exist), and turns animations off when GNOME's are off.
+More screenshots, in both styles, are in [`docs/screenshots/`](docs/screenshots/).
+
 ## Actions
 | Type | Value example |
 |---|---|
@@ -43,7 +49,10 @@ factory table. Protocol: https://github.com/parsaj-dev/sdcx-keypad (docs/PROTOCO
 - `~/.config/macropad/config.json` — config (edited by the app; hand edits are picked up within 2 s)
 - `macropad/daemon.py` — grabber/remapper, installed as `/usr/libexec/macropad-daemon` and run by the
   per-user service `macropad.service` (`systemctl --user status macropad`, `journalctl --user -u macropad -f`)
-- `macropad/gui.py` — settings app (`macropad-settings`); talks to the daemon over `$XDG_RUNTIME_DIR/macropad.sock`
+- `macropad/gui/` — settings app (`macropad-settings`), PySide6 + Qt Quick: `app.py` starts it, `backend.py`
+  is what the QML talks to, `model.py` holds the editing rules, `ipc.py` talks to the daemon over
+  `$XDG_RUNTIME_DIR/macropad.sock`, `desktop_apps.py` lists installed apps, `qml/` is the interface
+  (`qml/Macropad/Theme.qml` holds the design tokens, shared with the look of audius)
 - `build-aux/` — RPM spec, user service, udev rule (gives the logged-in user access to the pad), desktop file, icon,
   the `.repo` file, and the scripts CI uses to publish (`dnf-repo.py`) and test (`verify-install.sh`) the repository
 
@@ -67,6 +76,15 @@ needs your session to press keys, open apps and show notifications) and is enabl
 
 To try changes from a checkout without packaging: `systemctl --user stop macropad`, then run
 `./macropad-daemon` and `./macropad-settings` from the repository.
+
+Working on the settings app without the pad:
+
+```sh
+python3 -m unittest discover -s tests -t .              # backend and logic tests
+QT_QPA_PLATFORM=offscreen ./macropad-settings --selftest # opens every screen headless; fails on any QML warning
+python3 tools/mock_daemon.py &                           # a stand-in for the daemon's socket
+tools/screenshots.sh                                     # dark and light screenshots into docs/screenshots/
+```
 
 ## Notes
 - Terminal commands run in an interactive shell (`$SHELL -ic`) so `~/.bashrc` PATH entries apply.

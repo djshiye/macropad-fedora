@@ -16,12 +16,23 @@
   <url type="homepage">https://github.com/djshiye/macropad-fedora</url>
   <developer id="io.github.djshiye"><name>djshiye</name></developer>
   <content_rating type="oars-1.1"/>
+  <screenshots>
+    <screenshot type="default">
+      <caption>Each key and the wheel, with what they do on the current layer</caption>
+      <image>https://raw.githubusercontent.com/djshiye/macropad-fedora/main/docs/screenshots/main-dark.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>A chain of steps: open a terminal in a folder, wait, then type</caption>
+      <image>https://raw.githubusercontent.com/djshiye/macropad-fedora/main/docs/screenshots/chain-light.png</image>
+    </screenshot>
+  </screenshots>
   <releases>
     <release version="1.1.0" date="2026-11-04">
       <description>
         <ul>
           <li>One package for every Fedora release, independent of the Python version</li>
           <li>Signed packages and a signed repository that keeps itself configured</li>
+          <li>A redesigned settings app built with Qt Quick that follows the GNOME dark or light style and accent colour</li>
         </ul>
       </description>
     </release>
