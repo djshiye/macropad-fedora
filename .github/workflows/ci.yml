@@ -12,10 +12,16 @@ concurrency:
 
 jobs:
   fedora:
-    name: Build RPM (Fedora 44)
+    # One build per Fedora release: each ships its own Python
+    # (44: 3.14, 45: 3.15) and the RPM depends on that python(abi).
+    name: Build RPM (Fedora ${{ matrix.fedora }})
+    strategy:
+      fail-fast: false
+      matrix:
+        fedora: [44, 45]
     runs-on: ubuntu-latest
     container:
-      image: fedora:44
+      image: fedora:${{ matrix.fedora }}
     steps:
       # git first: without it checkout downloads a tarball and the commit
       # count used for the RPM release number is unavailable.
@@ -48,7 +54,7 @@ jobs:
       - name: Upload RPM
         uses: actions/upload-artifact@v4
         with:
-          name: macropad-rpm-fedora-44
+          name: macropad-rpm-fedora-${{ matrix.fedora }}
           path: ~/rpmbuild/RPMS/noarch/macropad-*.rpm
           if-no-files-found: error
 
@@ -69,14 +75,20 @@ jobs:
       url: ${{ steps.deploy.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+      # Each artifact lands in site/macropad-rpm-fedora-<N>/, renamed to the
+      # fedora-<N>/ directory the repo file's baseurl ($releasever) points at.
       - uses: actions/download-artifact@v4
         with:
-          name: macropad-rpm-fedora-44
-          path: site/fedora-44
+          pattern: macropad-rpm-fedora-*
+          path: site
       - name: Build repository metadata
         run: |
           dnf install -y createrepo_c
-          createrepo_c site/fedora-44
+          for d in site/macropad-rpm-fedora-*; do
+            repo="site/${d#site/macropad-rpm-}"
+            mv "$d" "$repo"
+            createrepo_c "$repo"
+          done
           cp build-aux/macropad.repo site/
           printf '<!doctype html><title>Macropad DNF repository</title><pre>sudo dnf config-manager addrepo --from-repofile=https://djshiye.github.io/macropad-fedora/macropad.repo\nsudo dnf install macropad</pre><p>Built from commit %s.</p>' "${GITHUB_SHA}" > site/index.html
       - uses: actions/upload-pages-artifact@v3

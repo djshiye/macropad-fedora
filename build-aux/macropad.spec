@@ -1,7 +1,7 @@
 %global app_id io.github.djshiye.Macropad
 
 Name:           macropad
-Version:        1.0.0
+Version:        1.0.1
 # CI appends .<commit count> so every build from main is a newer release.
 Release:        1%{?release_suffix}%{?dist}
 Summary:        Rebind the keys and wheel of the SDINNOVATION 6-key macro pad
@@ -99,5 +99,8 @@ fi
 %{_metainfodir}/%{app_id}.metainfo.xml
 
 %changelog
+* Wed Nov 04 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.0.1-1
+- Build for Fedora 45 (Python 3.15) as well as Fedora 44
+
 * Tue Oct 06 2026 djshiye <dreamfantom16@gmail.com> - 1.0.0-1
 - First packaged release: per-user service, udev rule and app installed under /usr
