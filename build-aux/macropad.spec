@@ -1,7 +1,12 @@
 %global app_id io.github.djshiye.Macropad
+# One package for every Fedora: the code lives in %{_datadir}/%{name} (not in a
+# python3.X site-packages) and runs on the system's /usr/bin/python3, so nothing
+# may pin a Python version. Nothing should generate one; this is the safety net.
+%global __requires_exclude ^python\\(abi\\)
+%global __brp_python_bytecompile %{nil}
 
 Name:           macropad
-Version:        1.0.1
+Version:        1.1.0
 # CI appends .<commit count> so every build from main is a newer release.
 Release:        1%{?release_suffix}%{?dist}
 Summary:        Rebind the keys and wheel of the SDINNOVATION 6-key macro pad
@@ -9,9 +14,11 @@ Summary:        Rebind the keys and wheel of the SDINNOVATION 6-key macro pad
 License:        MIT
 URL:            https://github.com/djshiye/macropad-fedora
 Source0:        %{name}-%{version}.tar.gz
+# The public package signing key; CI exports it from the signing secret.
+Source1:        RPM-GPG-KEY-djshiye
 BuildArch:      noarch
 
-BuildRequires:  python3-devel
+BuildRequires:  python3
 # for the import check in %%check
 BuildRequires:  python3-evdev
 BuildRequires:  desktop-file-utils
@@ -43,12 +50,16 @@ pad's own memory.
 %build
 
 %install
-install -d %{buildroot}%{python3_sitelib}/macropad
-install -pm 0644 macropad/*.py %{buildroot}%{python3_sitelib}/macropad/
+# The whole package tree (subpackages and data files included).
+install -d %{buildroot}%{_datadir}/%{name}
+cp -a macropad %{buildroot}%{_datadir}/%{name}/
+find %{buildroot}%{_datadir}/%{name} -name __pycache__ -prune -exec rm -rf {} +
+find %{buildroot}%{_datadir}/%{name} -type d -exec chmod 0755 {} +
+find %{buildroot}%{_datadir}/%{name} -type f -exec chmod 0644 {} +
 
 install -d %{buildroot}%{_bindir} %{buildroot}%{_libexecdir}
-printf '#!%{python3}\nfrom macropad.gui import main\nmain()\n' > %{buildroot}%{_bindir}/macropad-settings
-printf '#!%{python3}\nfrom macropad.daemon import main\nmain()\n' > %{buildroot}%{_libexecdir}/macropad-daemon
+printf '#!/usr/bin/python3 -sP\nimport sys\nsys.path.insert(0, "%{_datadir}/%{name}")\nfrom macropad.gui import main\nmain()\n' > %{buildroot}%{_bindir}/macropad-settings
+printf '#!/usr/bin/python3 -sP\nimport sys\nsys.path.insert(0, "%{_datadir}/%{name}")\nfrom macropad.daemon import main\nmain()\n' > %{buildroot}%{_libexecdir}/macropad-daemon
 chmod 0755 %{buildroot}%{_bindir}/macropad-settings %{buildroot}%{_libexecdir}/macropad-daemon
 
 install -Dpm 0644 build-aux/macropad.service %{buildroot}%{_userunitdir}/macropad.service
@@ -57,11 +68,14 @@ install -Dpm 0644 build-aux/70-macropad.rules %{buildroot}%{_udevrulesdir}/70-ma
 install -Dpm 0644 build-aux/%{app_id}.desktop %{buildroot}%{_datadir}/applications/%{app_id}.desktop
 install -Dpm 0644 build-aux/%{app_id}.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 install -Dpm 0644 build-aux/%{app_id}.metainfo.xml %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
+# The DNF repository definition and its signing key, so the repository keeps itself configured.
+install -Dpm 0644 build-aux/%{name}.repo %{buildroot}%{_sysconfdir}/yum.repos.d/%{name}.repo
+install -Dpm 0644 %{SOURCE1} %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
 appstreamcli validate --no-net --explain %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
-PYTHONPATH=%{buildroot}%{python3_sitelib} %{python3} -c "import macropad.config, macropad.keys, macropad.board"
+PYTHONPATH=%{buildroot}%{_datadir}/%{name} /usr/bin/python3 -c "import macropad.config, macropad.keys, macropad.board"
 
 %post
 %systemd_user_post macropad.service
@@ -88,7 +102,7 @@ fi
 %files
 %license LICENSE
 %doc README.md
-%{python3_sitelib}/macropad/
+%{_datadir}/%{name}/
 %{_bindir}/macropad-settings
 %{_libexecdir}/macropad-daemon
 %{_userunitdir}/macropad.service
@@ -97,8 +111,17 @@ fi
 %{_datadir}/applications/%{app_id}.desktop
 %{_datadir}/icons/hicolor/scalable/apps/%{app_id}.svg
 %{_metainfodir}/%{app_id}.metainfo.xml
+# Plain %%config, not noreplace: an upgrade replaces an older hand-added copy
+# (saved as .rpmorig/.rpmsave), which is how users of the old per-Fedora
+# repository move to the signed one.
+%config %{_sysconfdir}/yum.repos.d/%{name}.repo
+%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}
 
 %changelog
+* Wed Nov 04 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.1.0-1
+- One package for every Fedora release: installed under /usr/share/macropad, runs on any Python 3
+- Signed packages and repository metadata; the package installs its own repository file and key
+
 * Wed Nov 04 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.0.1-1
 - Build for Fedora 45 (Python 3.15) as well as Fedora 44
 

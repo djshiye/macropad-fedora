@@ -44,15 +44,23 @@ factory table. Protocol: https://github.com/parsaj-dev/sdcx-keypad (docs/PROTOCO
 - `macropad/daemon.py` — grabber/remapper, installed as `/usr/libexec/macropad-daemon` and run by the
   per-user service `macropad.service` (`systemctl --user status macropad`, `journalctl --user -u macropad -f`)
 - `macropad/gui.py` — settings app (`macropad-settings`); talks to the daemon over `$XDG_RUNTIME_DIR/macropad.sock`
-- `build-aux/` — RPM spec, user service, udev rule (gives the logged-in user access to the pad), desktop file, icon
+- `build-aux/` — RPM spec, user service, udev rule (gives the logged-in user access to the pad), desktop file, icon,
+  the `.repo` file, and the scripts CI uses to publish (`dnf-repo.py`) and test (`verify-install.sh`) the repository
 
 ## Install
-Every push to `main` builds an RPM in GitHub Actions and publishes it as a DNF repository on GitHub Pages:
+Every push to `main` builds one signed RPM in GitHub Actions and publishes it as a signed DNF
+repository on GitHub Pages. The same package works on every current Fedora release (it runs on
+whatever Python 3 the system has), so there is nothing to pick:
 
 ```sh
 sudo dnf config-manager addrepo --from-repofile=https://djshiye.github.io/macropad-fedora/macropad.repo
 sudo dnf install macropad
 ```
+
+dnf asks once to trust the signing key (`RPM-GPG-KEY-djshiye`, also at
+`https://djshiye.github.io/macropad-fedora/RPM-GPG-KEY-djshiye`). The package installs its own
+`/etc/yum.repos.d/macropad.repo` and the key, so the repository stays configured from then on;
+if you added the old per-Fedora repository, the next install or upgrade replaces it.
 
 `dnf upgrade` keeps it current, and upgrades restart the running service. The service runs per user (it
 needs your session to press keys, open apps and show notifications) and is enabled for every user.
