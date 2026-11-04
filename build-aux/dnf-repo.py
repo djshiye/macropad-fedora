@@ -102,7 +102,7 @@ def main():
     p.add_argument("--keep", type=int, default=3)
     p.add_argument("--legacy", default="fedora-{N}",
                    help="legacy path template, {N} is the Fedora release")
-    p.add_argument("--legacy-releases", default="44-50")
+    p.add_argument("--legacy-releases", default="44-50", help='"44-50", or "none"')
     a = p.parse_args()
 
     site = a.site
@@ -158,8 +158,9 @@ def main():
     run("createrepo_c", "--general-compress-type", "gz", pool)
     sign_repomd(os.path.join(pool, "repodata"))
 
-    lo, hi = (int(x) for x in a.legacy_releases.split("-"))
-    for n in range(lo, hi + 1):
+    legacy = [] if a.legacy_releases == "none" else range(
+        int(a.legacy_releases.split("-")[0]), int(a.legacy_releases.split("-")[-1]) + 1)
+    for n in legacy:
         out = os.path.join(site, a.legacy.format(N=n))
         os.makedirs(out, exist_ok=True)
         log(f"legacy metadata {a.legacy.format(N=n)}/ -> rpm/")
