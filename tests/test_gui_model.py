@@ -115,7 +115,7 @@ class EditingTests(unittest.TestCase):
     def test_layer_targets(self):
         self.assertEqual(model.layer_targets(cfg()),
                          [("next", "Next layer"), ("prev", "Previous layer"),
-                          ("0", "Go to “Base”"), ("1", "Go to “Windows”")])
+                          ("base", "Go to “Base”"), ("windows", "Go to “Windows”")])
 
 
 class BoardTextTests(unittest.TestCase):

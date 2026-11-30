@@ -40,7 +40,12 @@ class Controller(QObject):
                  parent=None):
         super().__init__(parent)
         self._save_fn = save
-        self.cfg = load()
+        self._load_error = None
+        try:
+            self.cfg = load()
+        except (OSError, ValueError) as ex:
+            self._load_error = str(ex)
+            self.cfg = C.default_config()
         self._link = link if link is not None else DaemonLink(parent=self)
         self._link.setParent(self)
         self._link.event.connect(self.on_daemon_event)
@@ -70,6 +75,8 @@ class Controller(QObject):
 
     def start(self):
         self._link.start()
+        if self._load_error:
+            self.toast.emit(f"Config error ({self._load_error}) — showing defaults")
 
     # ------------------------------------------------------------------ helpers
     def _ctl(self, cid=None):
@@ -212,7 +219,8 @@ class Controller(QObject):
         name = name.strip()
         if not name:
             return
-        self.cfg["layers"].append({"name": name, "bindings": {}})
+        lid = C.new_layer_id([l.get("id") for l in self.cfg["layers"]])
+        self.cfg["layers"].append({"id": lid, "name": name, "bindings": {}})
         self._layer = len(self.cfg["layers"]) - 1
         self.layersChanged.emit()
         self._rebuild()
@@ -324,6 +332,21 @@ class Controller(QObject):
         self._rebuild()
 
     @Slot(int)
+    def duplicateStep(self, i):
+        steps = (self._binding() or {}).get("steps", [])
+        if 0 <= i < len(steps):
+            steps.insert(i + 1, copy.deepcopy(steps[i]))
+            self._open_step = i + 1
+            self.schedule_save()
+            self._rebuild()
+
+    @Slot(int)
+    def testStep(self, i):
+        steps = (self._binding() or {}).get("steps", [])
+        if 0 <= i < len(steps):
+            self._run_test(steps[i])
+
+    @Slot(int)
     def removeStep(self, i):
         steps = (self._binding() or {}).get("steps", [])
         if 0 <= i < len(steps):
@@ -345,6 +368,15 @@ class Controller(QObject):
     @Slot(int, int, result=str)
     def comboFromKey(self, scan, mods):
         return model.combo_from_key(scan, mods)
+
+    @Slot(int, result=str)
+    def comboFromModifier(self, scan):
+        return model.combo_from_modifier(scan)
+
+    @Slot(str, int, result="QVariantMap")
+    def validateShortcut(self, text, _revision=0):
+        preview, err = keys.validate_sequence(text)
+        return {"ok": err is None, "preview": preview or "", "error": err or ""}
 
     @Slot(str, result=list)
     def searchApps(self, query):
@@ -390,9 +422,7 @@ class Controller(QObject):
         return keys.pretty_combo(text)
 
     # ------------------------------------------------------------------ daemon actions
-    @Slot()
-    def test(self):
-        action = C.resolve(self.cfg, self._selected, self._layer)
+    def _run_test(self, action):
         first = next((st for st in action.get("steps", []) if st.get("type") != "wait"), {})
         cid = self._selected
 
@@ -405,6 +435,10 @@ class Controller(QObject):
             QTimer.singleShot(TEST_DELAY_MS, run)
         else:
             run()
+
+    @Slot()
+    def test(self):
+        self._run_test(C.resolve(self.cfg, self._selected, self._layer))
 
     @Slot()
     def relearn(self):
@@ -420,8 +454,10 @@ class Controller(QObject):
             other = next((c for c in self.cfg["controls"] if c["signature"] == sig and c["id"] != cid), None)
             if other:
                 other["signature"] = me["signature"]
+                other.pop("board_index", None)
                 self.toast.emit(f"Swapped signals with {other['label']}")
             me["signature"] = sig
+            me.pop("board_index", None)
             self.schedule_save()
             self._rebuild()
         self._link.request({"cmd": "learn", "timeout": 10}, done, timeout_ms=12000)
@@ -444,10 +480,12 @@ class Controller(QObject):
         if msg.get("event") == "status":
             daemon = bool(msg.get("daemon", True))
             first = not self._seen_status
+            prev_active = self._active
             self._seen_status = True
             if daemon and msg.get("layer") is not None and (msg["layer"] != self._active or first):
                 self._active = int(msg["layer"])
-                if self._active < len(self.cfg["layers"]) and self._active != self._layer:
+                # Only auto-follow if this is the initial sync or the user was viewing the active layer.
+                if (first or self._layer == prev_active) and self._active < len(self.cfg["layers"]) and self._active != self._layer:
                     self._layer = self._active
                     self._open_step = -1
                     self._rebuild()

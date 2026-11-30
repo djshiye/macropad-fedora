@@ -30,20 +30,55 @@ def notify(title, body="", icon="input-keyboard"):
         pass
 
 
+def build_terminal_argv(terminal, folder, cmd, keep_open=True, shell=None):
+    """Build argv to launch a terminal in folder, optionally running cmd."""
+    term = (terminal or "ptyxis").strip() or "ptyxis"
+    base = os.path.basename(term)
+    cmd = (cmd or "").strip()
+    shell = shell or os.environ.get("SHELL") or "/bin/bash"
+    # Newline before exec so a trailing "# comment" in cmd cannot swallow it.
+    shell_cmd = [shell, "-ic", f"{cmd}\nexec {shell}" if keep_open else cmd]
+
+    if base == "ptyxis":
+        # "-- cmd" already opens its own window; adding --new-window opens a second, blank one.
+        return [term, "-d", folder, "--", *shell_cmd] if cmd else [term, "-d", folder, "--new-window"]
+    if base == "gnome-terminal":
+        return [term, f"--working-directory={folder}", "--", *shell_cmd] if cmd else [term, f"--working-directory={folder}"]
+    if base == "kgx":
+        return [term, f"--working-directory={folder}", "-e", *shell_cmd] if cmd else [term, f"--working-directory={folder}"]
+    if base == "konsole":
+        return [term, "--workdir", folder, "-e", *shell_cmd] if cmd else [term, "--workdir", folder]
+    if base == "kitty":
+        return [term, "--directory", folder, *shell_cmd] if cmd else [term, "--directory", folder]
+    if base == "alacritty":
+        return [term, "--working-directory", folder, "-e", *shell_cmd] if cmd else [term, "--working-directory", folder]
+    if base == "foot":
+        return [term, "-D", folder, *shell_cmd] if cmd else [term, "-D", folder]
+    if base == "wezterm":
+        return [term, "start", "--cwd", folder, "--", *shell_cmd] if cmd else [term, "start", "--cwd", folder]
+    return [term, "-d", folder, "--", *shell_cmd] if cmd else [term, "-d", folder]
+
+
 class Daemon:
-    def __init__(self):
-        self.cfg = C.load()
+    def __init__(self, create_uinput=True):
+        try:
+            self.cfg = C.load()
+        except (OSError, ValueError) as ex:
+            log.error("initial config load failed (%s); using defaults", ex)
+            notify("Macropad config error", f"{ex} — using defaults until fixed", "dialog-error")
+            self.cfg = C.default_config()
         self.cfg_mtime = self._mtime()
         self.layer = 0
         self.devices = []
         self.held = set()
+        self.passthrough_held = {}  # physical code -> emitted [codes]
         self.mod_pending = None
         self.learners = []
         self.quiet = (None, 0.0)  # (signature, until): swallow repeats right after a learn
         self.last_alert = 0.0
         self.subscribers = set()
         self.emit_lock = asyncio.Lock()
-        self.ui = UInput({e.EV_KEY: keys.EMIT_KEYS}, name="macropad-virtual-keyboard")
+        self.ui = UInput({e.EV_KEY: keys.EMIT_KEYS}, name="macropad-virtual-keyboard") if create_uinput else None
 
     # ---------- config ----------
     def _mtime(self):
@@ -53,13 +88,13 @@ class Daemon:
             return None
 
     def reload(self):
+        self.cfg_mtime = self._mtime()
         try:
             self.cfg = C.load()
         except (OSError, ValueError) as ex:
             log.error("config reload failed: %s", ex)
             notify("Macropad config error", str(ex), "dialog-error")
             return
-        self.cfg_mtime = self._mtime()
         self.layer = min(self.layer, len(self.cfg["layers"]) - 1)
         log.info("config reloaded")
         self.broadcast(self.status())
@@ -69,16 +104,29 @@ class Daemon:
         paths = sorted(glob.glob(self.cfg["device_glob"]))
         if not paths:
             return
+        opened = {d.path for d in self.devices}
+        new_paths = [p for p in paths if p not in opened]
+        if not new_paths:
+            return
         loop = asyncio.get_running_loop()
+        added = []
         try:
-            for p in paths:
+            for p in new_paths:
                 dev = evdev.InputDevice(p)
                 dev.grab()
                 self.devices.append(dev)
+                added.append(dev)
                 loop.add_reader(dev.fd, self._on_readable, dev)
         except OSError as ex:
             log.warning("could not open pad (%s), retrying", ex)
-            self.disconnect()
+            for dev in added:
+                try:
+                    loop.remove_reader(dev.fd)
+                    dev.close()
+                except OSError:
+                    pass
+                if dev in self.devices:
+                    self.devices.remove(dev)
             return
         log.info("connected: %s", ", ".join(d.path for d in self.devices))
         self.broadcast(self.status())
@@ -95,6 +143,10 @@ class Daemon:
             log.info("pad disconnected")
         self.devices = []
         self.held.clear()
+        for codes in list(self.passthrough_held.values()):
+            for c in reversed(codes):
+                self._write(c, 0)
+        self.passthrough_held.clear()
         self.broadcast(self.status())
 
     def _on_readable(self, dev):
@@ -107,14 +159,22 @@ class Daemon:
 
     async def watch_loop(self):
         while True:
-            if not self.devices:
-                self.connect()
+            self.connect()
             if self._mtime() != self.cfg_mtime:
                 self.reload()
             await asyncio.sleep(2)
 
     # ---------- input -> trigger ----------
     def on_key(self, code, value):
+        if code in self.passthrough_held:
+            codes = self.passthrough_held[code]
+            if value == 0:
+                del self.passthrough_held[code]
+                for c in reversed(codes):
+                    self._write(c, 0)
+            elif value == 2 and codes:
+                self._write(codes[-1], 2)
+            return
         if code in keys.MODIFIERS:
             if value == 1:
                 self.held.add(code)
@@ -127,12 +187,12 @@ class Daemon:
                     self.trigger(keys.signature(self.held, code))
         elif value == 1:
             self.mod_pending = None
-            self.trigger(keys.signature(self.held, code))
+            self.trigger(keys.signature(self.held, code), phys_code=code)
 
     def control_for(self, sig):
         return next((c for c in self.cfg["controls"] if c["signature"] == sig), None)
 
-    def trigger(self, sig):
+    def trigger(self, sig, phys_code=None):
         now = time.monotonic()
         if self.learners:
             for fut in self.learners:
@@ -156,7 +216,18 @@ class Daemon:
                        "which isn't one of its known keys. It was not passed to your system.",
                        "dialog-warning")
             return
-        self.run(C.resolve(self.cfg, control["id"], self.layer), control)
+        action = C.resolve(self.cfg, control["id"], self.layer)
+        if action.get("type") == "passthrough" and phys_code is not None:
+            try:
+                codes = [keys.code_of(n) for n in control["signature"].split("+")]
+            except ValueError as ex:
+                log.error("passthrough %s failed: %s", control["signature"], ex)
+                return
+            self.passthrough_held[phys_code] = codes
+            for c in codes:
+                self._write(c, 1)
+            return
+        self.run(action, control)
 
     # ---------- actions ----------
     def run(self, action, control):
@@ -200,15 +271,12 @@ class Daemon:
         folder = os.path.expanduser(action.get("dir") or "~")
         if not os.path.isdir(folder):
             raise ValueError(f"folder not found: {folder}")
-        argv = [self.cfg.get("terminal") or "ptyxis", "-d", folder]
-        cmd = action.get("command", "").strip()
-        if not cmd:
-            argv.append("--new-window")
-        else:
-            # "-- cmd" already opens its own window; adding --new-window opens a second, blank one.
-            # Interactive shell so ~/.bashrc puts things like ~/.local/bin on PATH.
-            shell = os.environ.get("SHELL") or "/bin/bash"
-            argv += ["--", shell, "-ic", f"{cmd}; exec {shell}" if action.get("keep_open", True) else cmd]
+        argv = build_terminal_argv(
+            self.cfg.get("terminal"),
+            folder,
+            action.get("command", ""),
+            keep_open=action.get("keep_open", True),
+        )
         _spawn(argv)
 
     def switch_layer(self, v):
@@ -218,13 +286,18 @@ class Daemon:
         elif v == "prev":
             self.layer = (self.layer - 1) % n
         else:
-            self.layer = max(0, min(int(v), n - 1))
+            idx = C.find_layer_index(self.cfg, v)
+            if idx is None:
+                raise ValueError(f"unknown layer '{v}'")
+            self.layer = idx
         log.info("layer -> %d", self.layer)
         if self.cfg.get("notify_layer_change", True):
             notify(f"Layer: {self.cfg['layers'][self.layer]['name']}")
         self.broadcast(self.status())
 
     def _write(self, code, value):
+        if self.ui is None:
+            return
         self.ui.write(e.EV_KEY, code, value)
         self.ui.syn()
 
@@ -253,11 +326,36 @@ class Daemon:
                 steps.append(("combo", [e.KEY_LEFTSHIFT, code] if shift else [code]))
             await self.play(steps)
         else:
-            # Non-ASCII: go through the clipboard and paste.
-            proc = await asyncio.create_subprocess_exec("wl-copy", stdin=subprocess.PIPE)
-            await proc.communicate(text.encode())
+            # Non-ASCII: snapshot clipboard, copy text, paste, then restore previous clipboard.
+            prev_clip = None
+            try:
+                p_get = await asyncio.create_subprocess_exec(
+                    "wl-paste", "--no-newline",
+                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                )
+                out, _ = await asyncio.wait_for(p_get.communicate(), timeout=1.0)
+                if p_get.returncode == 0:
+                    prev_clip = out
+            except (OSError, asyncio.TimeoutError):
+                pass
+
+            proc = await asyncio.create_subprocess_exec(
+                "wl-copy", stdin=subprocess.PIPE, stderr=subprocess.PIPE
+            )
+            _, err = await proc.communicate(text.encode())
+            if proc.returncode != 0:
+                raise OSError(f"wl-copy failed: {err.decode(errors='replace').strip() or proc.returncode}")
             await asyncio.sleep(0.15)
             await self.play([("combo", [e.KEY_LEFTCTRL, e.KEY_V])])
+            if prev_clip is not None:
+                await asyncio.sleep(0.2)
+                try:
+                    p_set = await asyncio.create_subprocess_exec(
+                        "wl-copy", stdin=subprocess.PIPE, stderr=subprocess.DEVNULL
+                    )
+                    await asyncio.wait_for(p_set.communicate(prev_clip), timeout=1.0)
+                except (OSError, asyncio.TimeoutError):
+                    pass
 
     # ---------- IPC ----------
     def status(self):
@@ -320,8 +418,11 @@ class Daemon:
                         self.run(action, control)
                     send({"ok": bool(control)})
                 elif cmd == "set_layer":
-                    self.switch_layer(req["layer"])
-                    send(self.status())
+                    try:
+                        self.switch_layer(req["layer"])
+                        send(self.status())
+                    except ValueError as ex:
+                        send({"error": str(ex)})
                 else:
                     send({"error": f"unknown cmd {cmd}"})
                 await writer.drain()

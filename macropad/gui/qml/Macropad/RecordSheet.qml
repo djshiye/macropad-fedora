@@ -6,11 +6,12 @@ Sheet {
     id: root
     property var done: null
     property string held: ""
+    property int loneModScan: 0
     title: "Press a shortcut"
-    body: "Press the key combination on your keyboard. Esc cancels."
+    body: "Press any key combination (or tap a lone modifier like Super). Esc cancels."
     preferredWidth: 380
-    onOpened: { held = ""; catcher.forceActiveFocus() }
-    onClosed: done = null
+    onOpened: { held = ""; loneModScan = 0; catcher.forceActiveFocus() }
+    onClosed: { done = null; loneModScan = 0 }
 
     function modsText(m) {
         const parts = []
@@ -34,12 +35,30 @@ Sheet {
                 return
             }
             const combo = backend.comboFromKey(e.nativeScanCode, e.modifiers)
-            if (combo === "") { root.held = root.modsText(e.modifiers); return }
+            if (combo === "") {
+                root.loneModScan = e.nativeScanCode
+                root.held = root.modsText(e.modifiers)
+                return
+            }
+            root.loneModScan = 0
             const cb = root.done
             root.close()
             if (cb) cb(combo)
         }
-        Keys.onReleased: (e) => { e.accepted = true; root.held = root.modsText(e.modifiers & ~0) }
+        Keys.onReleased: (e) => {
+            e.accepted = true
+            if (root.loneModScan !== 0 && e.nativeScanCode === root.loneModScan) {
+                const mod = backend.comboFromModifier(e.nativeScanCode)
+                root.loneModScan = 0
+                if (mod !== "") {
+                    const cb = root.done
+                    root.close()
+                    if (cb) cb(mod)
+                    return
+                }
+            }
+            root.held = root.modsText(e.modifiers & ~0)
+        }
         Rectangle {
             anchors.fill: parent
             radius: 14

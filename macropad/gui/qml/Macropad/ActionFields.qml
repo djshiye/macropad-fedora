@@ -14,10 +14,17 @@ ColumnLayout {
 
     // ---------------------------------------------------------------- shortcut
     Labeled {
+        id: shortcutLabeled
         visible: root.type === "shortcut"
         Layout.fillWidth: true
         label: "Keys"
-        hint: "Examples: ctrl+shift+t · super+e · playpause · print\nSequences: separate with spaces, e.g. “ctrl+a ctrl+c sleep:100 alt+tab ctrl+v”"
+        readonly property var check: root.type === "shortcut" ? backend.validateShortcut(keysField.text, backend.revision) : ({ ok: true, preview: "", error: "" })
+        hintError: !check.ok
+        hint: !check.ok
+            ? "Invalid shortcut: " + check.error
+            : (check.preview !== ""
+                ? "Sends: " + check.preview
+                : "Examples: ctrl+shift+t · super+e · playpause · print\nSequences: separate with spaces, e.g. “ctrl+a ctrl+c sleep:100 alt+tab ctrl+v”")
         Field {
             id: keysField
             Layout.fillWidth: true

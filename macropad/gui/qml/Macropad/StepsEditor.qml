@@ -109,6 +109,8 @@ ColumnLayout {
                         RowLayout {
                             Layout.fillWidth: true
                             spacing: 6
+                            Btn { small: true; kind: "plain"; iconName: "play"; text: "Test"; onClicked: backend.testStep(row.index) }
+                            Btn { small: true; kind: "plain"; iconName: "copy"; text: "Duplicate"; onClicked: backend.duplicateStep(row.index) }
                             Item { Layout.fillWidth: true }
                             Btn { small: true; kind: "plain"; iconName: "arrowUp"; text: "Move up"; enabled: row.index > 0; onClicked: backend.moveStep(row.index, -1) }
                             Btn { small: true; kind: "plain"; iconName: "arrowDown"; text: "Move down"; enabled: row.index < root.steps.length - 1; onClicked: backend.moveStep(row.index, 1) }

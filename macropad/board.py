@@ -125,7 +125,7 @@ class Board:
         try:
             self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         except PermissionError:
-            raise BoardError(f"no permission for {path}; re-run install.sh") from None
+            raise BoardError(f"no permission for {path}; check udev rules or reinstall the macropad package") from None
 
     def close(self):
         os.close(self.fd)

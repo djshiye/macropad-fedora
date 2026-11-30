@@ -35,6 +35,13 @@ _PRETTY = {
 EMIT_KEYS = [c for c in range(1, 0x2c0) if c < 0x100 or c >= 0x160]
 
 
+def is_valid_code(code):
+    n = e.KEY.get(code)
+    if isinstance(n, (list, tuple)):
+        n = next((x for x in n if x != "KEY_MIN_INTERESTING"), None)
+    return bool(n and n.startswith("KEY_"))
+
+
 def name_of(code):
     n = e.KEY.get(code)
     if isinstance(n, (list, tuple)):
@@ -58,7 +65,10 @@ def signature(mods, key):
 
 
 def parse_combo(token):
-    return [code_of(p) for p in token.split("+") if p]
+    parts = [p for p in token.split("+") if p]
+    if not parts:
+        raise ValueError(f"empty combo '{token}'")
+    return [code_of(p) for p in parts]
 
 
 def parse_sequence(text):
@@ -67,10 +77,25 @@ def parse_sequence(text):
     for tok in text.split():
         low = tok.lower()
         if low.startswith(("sleep:", "wait:")):
-            steps.append(("sleep", int(low.split(":", 1)[1])))
+            ms = int(low.split(":", 1)[1])
+            if ms < 0:
+                raise ValueError(f"negative delay '{tok}'")
+            steps.append(("sleep", ms))
         else:
             steps.append(("combo", parse_combo(tok)))
     return steps
+
+
+def validate_sequence(text):
+    """Return (pretty_preview, None) or (None, error_message)."""
+    text = (text or "").strip()
+    if not text:
+        return "", None
+    try:
+        parse_sequence(text)
+    except ValueError as ex:
+        return None, str(ex)
+    return pretty_combo(text), None
 
 
 def _pretty_name(n):

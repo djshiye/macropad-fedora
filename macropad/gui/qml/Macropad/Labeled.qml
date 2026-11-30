@@ -6,6 +6,7 @@ ColumnLayout {
     id: root
     property string label: ""
     property string hint: ""
+    property bool hintError: false
     default property alias control: slot.data
     spacing: 6
     Text {
@@ -23,6 +24,6 @@ ColumnLayout {
         wrapMode: Text.WordWrap
         font.pixelSize: Theme.fsCallout
         lineHeight: 1.25
-        color: Theme.text3
+        color: root.hintError ? Theme.danger : Theme.text3
     }
 }

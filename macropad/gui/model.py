@@ -63,10 +63,10 @@ def summarize(cfg: dict, action: dict, app_name: Callable[[str], str] = lambda i
     if t == "layer":
         if v in ("next", "prev"):
             return f"{'Next' if v == 'next' else 'Previous'} layer"
-        try:
-            return f"→ {cfg['layers'][int(v)]['name']}"
-        except (ValueError, IndexError, TypeError):
-            return "Layer ?"
+        idx = C.find_layer_index(cfg, v)
+        if idx is not None:
+            return f"→ {cfg['layers'][idx]['name']}"
+        return "Layer ?"
     if t == "passthrough":
         return "Original"
     return "—"
@@ -111,7 +111,7 @@ def action_types(layer: int) -> list:
 
 def layer_targets(cfg: dict) -> list:
     return [("next", "Next layer"), ("prev", "Previous layer")] + \
-           [(str(i), f"Go to “{l['name']}”") for i, l in enumerate(cfg["layers"])]
+           [(l.get("id", str(i)), f"Go to “{l['name']}”") for i, l in enumerate(cfg["layers"])]
 
 
 def as_chain(action: Optional[dict]) -> dict:
@@ -187,10 +187,22 @@ def combo_from_key(native_scan_code: int, modifiers: int) -> str:
     """A captured key press as a config combo ('ctrl+shift+t'); '' while only modifiers are held.
     Qt's native scan code is the XKB keycode on Wayland and X11, which is the evdev code + 8."""
     code = native_scan_code - 8
-    if code <= 0 or code in keys.MODIFIERS:
+    if code <= 0 or code in keys.MODIFIERS or not keys.is_valid_code(code):
         return ""
     mods = [name for bit, name in _QT_MODS if modifiers & bit]
     return "+".join(mods + [keys.name_of(code).lower()])
+
+
+def combo_from_modifier(native_scan_code: int) -> str:
+    """A lone modifier key release (e.g. Super) as a config combo ('super', 'ctrl', ...)."""
+    code = native_scan_code - 8
+    if code not in keys.MODIFIERS:
+        return ""
+    short = {
+        keys.e.KEY_LEFTCTRL: "ctrl", keys.e.KEY_LEFTSHIFT: "shift",
+        keys.e.KEY_LEFTALT: "alt", keys.e.KEY_LEFTMETA: "super",
+    }
+    return short.get(code, keys.name_of(code).lower())
 
 
 def home_relative(path: str, home: Optional[str] = None) -> str:
@@ -235,7 +247,15 @@ class IdentifyWizard:
         return self._advance(sig)
 
     def skip(self) -> str:
-        return self._advance(control(self.cfg, self.current)["signature"])
+        sig = control(self.cfg, self.current)["signature"]
+        dup = next((c for c, s in self.sigs.items() if s == sig), None)
+        if dup:
+            self.note = (
+                f"Can’t skip: this key’s old signal was already claimed by {control(self.cfg, dup)['label']}. "
+                "Please press the physical key."
+            )
+            return "dup"
+        return self._advance(sig)
 
     def _advance(self, sig: str) -> str:
         self.sigs[self.current] = sig

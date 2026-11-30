@@ -2,11 +2,23 @@
 import copy
 import json
 import os
+import uuid
 from pathlib import Path
 
 CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "macropad"
 CONFIG_PATH = CONFIG_DIR / "config.json"
 SOCKET_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "macropad.sock"
+
+TERMINALS = [
+    ("ptyxis", "Ptyxis (GNOME default)"),
+    ("gnome-terminal", "GNOME Terminal"),
+    ("kgx", "GNOME Console"),
+    ("konsole", "Konsole"),
+    ("kitty", "Kitty"),
+    ("alacritty", "Alacritty"),
+    ("foot", "Foot"),
+    ("wezterm", "WezTerm"),
+]
 
 # Action types: none, passthrough, inherit, shortcut, text, command, app, open, terminal, layer, sequence
 ACTION_TYPES = {
@@ -53,6 +65,7 @@ DEFAULT_CONFIG = {
     ],
     "layers": [
         {
+            "id": "base",
             "name": "Base",
             "bindings": {
                 "k1": {"type": "shortcut", "value": "ctrl+c", "name": "Copy"},
@@ -67,6 +80,7 @@ DEFAULT_CONFIG = {
             },
         },
         {
+            "id": "windows",
             "name": "Windows",
             "bindings": {
                 "k1": {"type": "shortcut", "value": "super+pageup", "name": "Workspace ↑"},
@@ -86,16 +100,65 @@ def default_config():
     return copy.deepcopy(DEFAULT_CONFIG)
 
 
+def new_layer_id(existing_ids=()):
+    used = set(existing_ids)
+    while True:
+        candidate = uuid.uuid4().hex[:8]
+        if candidate not in used:
+            return candidate
+
+
+def _migrate_layer_ref(action, index_to_id):
+    if not isinstance(action, dict):
+        return
+    if action.get("type") == "layer":
+        val = action.get("value")
+        if isinstance(val, int) or (isinstance(val, str) and val.isdigit()):
+            idx = int(val)
+            if idx in index_to_id:
+                action["value"] = index_to_id[idx]
+    elif action.get("type") == "sequence":
+        for step in action.get("steps", []):
+            _migrate_layer_ref(step, index_to_id)
+
+
 def normalize(cfg):
+    if not isinstance(cfg, dict):
+        raise ValueError("config root must be a JSON object")
     base = default_config()
     for k, v in base.items():
         cfg.setdefault(k, v)
-    if not cfg["layers"]:
+    if not isinstance(cfg["layers"], list) or not cfg["layers"]:
         cfg["layers"] = base["layers"][:1]
-    for layer in cfg["layers"]:
+    seen_ids = set()
+    for i, layer in enumerate(cfg["layers"]):
         layer.setdefault("name", "Layer")
         layer.setdefault("bindings", {})
+        lid = layer.get("id")
+        if not isinstance(lid, str) or not lid or lid in seen_ids:
+            lid = "base" if (i == 0 and "base" not in seen_ids) else new_layer_id(seen_ids)
+            layer["id"] = lid
+        seen_ids.add(lid)
+    # Migrate legacy numeric layer targets ("0", "1", ...) to stable layer IDs.
+    index_to_id = {i: layer["id"] for i, layer in enumerate(cfg["layers"])}
+    for layer in cfg["layers"]:
+        for action in layer["bindings"].values():
+            _migrate_layer_ref(action, index_to_id)
     return cfg
+
+
+def find_layer_index(cfg, ref):
+    """Resolve a layer reference (stable ID or legacy numeric index) to an index, or None."""
+    layers = cfg["layers"]
+    sref = str(ref)
+    for i, layer in enumerate(layers):
+        if layer.get("id") == sref:
+            return i
+    if sref.isdigit():
+        idx = int(sref)
+        if 0 <= idx < len(layers):
+            return idx
+    return None
 
 
 def load():

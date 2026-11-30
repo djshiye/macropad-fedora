@@ -6,7 +6,7 @@
 %global __brp_python_bytecompile %{nil}
 
 Name:           macropad
-Version:        1.1.0
+Version:        1.1.1
 # CI appends .<commit count> so every build from main is a newer release.
 Release:        1%{?release_suffix}%{?dist}
 Summary:        Rebind the keys and wheel of the SDINNOVATION 6-key macro pad
@@ -119,6 +119,11 @@ fi
 %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}
 
 %changelog
+* Mon Nov 30 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.1.1-1
+- Daemon reliability: stable layer IDs, true press/release passthrough, clipboard restore for non-ASCII text, multi-terminal support, and hotplug/reload fixes
+- Settings app: live shortcut validation and preview, lone-modifier recording, per-step Test and Duplicate buttons, safe startup on corrupt config, and non-disruptive layer sync
+- Add unit tests for keys, board encoding, config migration, and daemon logic
+
 * Wed Nov 04 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.1.0-1
 - One package for every Fedora release: installed under /usr/share/macropad, runs on any Python 3
 - Signed packages and repository metadata; the package installs its own repository file and key

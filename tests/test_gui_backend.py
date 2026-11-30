@@ -190,9 +190,10 @@ class ControllerTests(unittest.TestCase):
 
     def test_a_layer_target_that_was_deleted_falls_back_to_next(self):
         self.c.addLayer("Extra")
+        extra_id = self.c.cfg["layers"][2]["id"]
         self.c.selectLayer(0)
         self.c.setType("layer")
-        self.c.setField("value", "2")
+        self.c.setField("value", extra_id)
         self.c.selectLayer(2)
         self.c.deleteLayer()
         self.c.selectLayer(0)
