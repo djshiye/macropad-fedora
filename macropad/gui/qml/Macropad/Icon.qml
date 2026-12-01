@@ -10,8 +10,6 @@ Item {
     property real strokeWidth: 1.8
     property bool filled: false
 
-    layer.enabled: true
-    layer.samples: 4
     implicitWidth: size
     implicitHeight: size
 

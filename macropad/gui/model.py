@@ -40,20 +40,23 @@ def summarize(cfg: dict, action: dict, app_name: Callable[[str], str] = lambda i
     """One short line for an action, as shown on the keycap and in step rows."""
     t, v = action.get("type", "none"), action.get("value", "")
     if action.get("name"):
-        return action["name"]
+        return str(action["name"])
     if t == "shortcut":
-        return keys.pretty_combo(v) or "—"
+        return keys.pretty_combo(str(v or "")) or "—"
     if t == "text":
-        return f"“{v[:18]}”" if v else "—"
+        s = str(v or "")
+        return f"“{s[:18]}”" if s else "—"
     if t == "command":
-        return v[:22] or "—"
+        s = str(v or "")
+        return s[:22] or "—"
     if t == "app":
-        return (app_name(v) if v else "") or "—"
+        return (app_name(str(v)) if v else "") or "—"
     if t == "open":
-        return os.path.basename(str(v).rstrip("/")) or v or "—"
+        s = str(v or "")
+        return os.path.basename(s.rstrip("/")) or s or "—"
     if t == "terminal":
-        cmd = action.get("command", "").strip()
-        where = action.get("dir") or "~"
+        cmd = str(action.get("command") or "").strip()
+        where = str(action.get("dir") or "~")
         return f"{cmd[:16]} in {os.path.basename(where.rstrip('/')) or where}" if cmd else f"Terminal in {where}"
     if t == "wait":
         return f"Wait {v} ms"
@@ -90,16 +93,15 @@ def pad_items(cfg: dict, layer: int, app_name: Callable[[str], str] = lambda i: 
         action = C.resolve(cfg, cid, layer)
         inherited = is_inherited(cfg, layer, cid)
         wheel = cid not in KEY_IDS
-        text = summarize(cfg, action, app_name)
-        if wheel and action.get("type") in ("passthrough", "none"):
-            text = ""        # the wheel's default needs no caption; the tooltip still says it
+        summary_full = summarize(cfg, action, app_name)
+        text = "" if wheel and action.get("type") in ("passthrough", "none") else summary_full
         out.append({
             "id": cid, "label": ctl["label"], "wheel": wheel, "summary": text,
             "icon": icon_for(action.get("type", "none")),
             "glyph": dict(WHEEL_IDS).get(cid, ""),
             "inherited": inherited and action.get("type") != "none" and not wheel,
             "fromLabel": f"from {base}",
-            "tooltip": f"{ctl['label']}: {summarize(cfg, action, app_name)}"
+            "tooltip": f"{ctl['label']}: {summary_full}"
                        + (" (from the base layer)" if inherited else ""),
         })
     return out
@@ -147,21 +149,21 @@ def change_type(old: Optional[dict], t: str, first_app: str = "") -> Optional[di
     return new
 
 
-def store_state(layer: int, value: str) -> dict:
+def store_state(layer: int, value: object) -> dict:
     """Whether the current shortcut can be written to the pad's memory, and the words for that row."""
-    value = (value or "").strip()
+    text = (value if isinstance(value, str) else "").strip()
     why = None
     if layer != 0:
         why = "Only base-layer shortcuts can be stored on the pad"
-    elif not value:
+    elif not text:
         why = "Enter a shortcut above first"
     else:
         try:
-            board.encode(value)
+            board.encode(text)
         except (board.BoardError, ValueError) as ex:
             why = str(ex)
     return {
-        "title": f"Store “{keys.pretty_combo(value)}” on the pad" if value else "Store this shortcut on the pad",
+        "title": f"Store “{keys.pretty_combo(text)}” on the pad" if text else "Store this shortcut on the pad",
         "subtitle": why or "The key will send this by itself",
         "ok": why is None,
     }

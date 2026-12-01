@@ -5,12 +5,21 @@ import QtQuick.Controls.Basic as C
 // "Identify keys": press each physical control in turn so the on-screen pad matches the real one.
 Sheet {
     id: root
-    readonly property var st: backend.identify
+    property var lastActive: ({ active: false, prompt: "", note: "", cells: [], step: 0, total: 9 })
+    readonly property var st: backend.identify.active ? backend.identify : lastActive
     title: "Identify keys"
     preferredWidth: 440
     closePolicy: C.Popup.CloseOnEscape
+    onOpened: if (backend.identify.active) lastActive = backend.identify
     onClosed: backend.cancelIdentify()
-    onStChanged: if (!st.active && opened) close()
+    Connections {
+        target: backend
+        function onIdentifyChanged() {
+            const id = backend.identify
+            if (id.active) root.lastActive = id
+            else if (root.opened) root.close()
+        }
+    }
 
     function cellState(id) {
         const c = st.cells || []

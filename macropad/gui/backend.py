@@ -7,15 +7,18 @@ replica and step summaries follow along. Saves are debounced (350 ms) and follow
 from __future__ import annotations
 
 import copy
+import os
 import threading
 from typing import Callable, Optional
 
+import shiboken6
 from PySide6.QtCore import Property, QObject, QProcess, QTimer, QUrl, Signal, Slot
+from PySide6.QtGui import QIcon
 
 from .. import board, keys
 from .. import config as C
 from . import desktop_apps, model
-from .ipc import DaemonLink
+from .ipc import DaemonLink, Request
 
 SAVE_DEBOUNCE_MS = 350
 FLASH_MS = 220
@@ -52,20 +55,30 @@ class Controller(QObject):
         self._board_factory = board_factory
         self._app_dirs = app_dirs
         self._apps: list = []
+        self._apps_by_id: dict[str, desktop_apps.DesktopApp] = {}
+        self._icon_cache: dict[str, bool] = {}
         self._apps_loaded = False
 
         self._layer = 0
         self._active = 0
+        self._layer_pinned = False
         self._selected = "k1"
         self._open_step = -1
         self._daemon = False
         self._connected = False
         self._seen_status = False
         self._revision = 0
+        self._pad: list = []
         self._editor: dict = {}
         self._hw_open = False
         self._hw: dict = {"state": "idle"}
         self._hw_gen = 0
+        self._board_lock = threading.Lock()
+        self._writing = False
+        self._relearn_gen = 0
+        self._relearn_active = False
+        self._relearn_req: Optional[Request] = None
+        self._service_proc: Optional[QProcess] = None
         self._wizard: Optional[model.IdentifyWizard] = None
         self._wizard_gen = 0
 
@@ -94,16 +107,20 @@ class Controller(QObject):
 
     def app_name(self, app_id: str) -> str:
         self._ensure_apps()
-        return desktop_apps.display_name(self._apps, app_id)
+        app = self._apps_by_id.get(app_id)
+        return app.name if app else app_id
 
     def _ensure_apps(self):
         if not self._apps_loaded:
             self._apps_loaded = True
             self._apps = desktop_apps.list_apps(self._app_dirs)
+            self._apps_by_id = desktop_apps.index_by_id(self._apps)
+            self._icon_cache.clear()
             self.appsChanged.emit()
 
     def _bump(self):
         self._revision += 1
+        self._pad = model.pad_items(self.cfg, self._layer, self.app_name)
         self.revisionChanged.emit()
         self.padChanged.emit()
 
@@ -133,10 +150,12 @@ class Controller(QObject):
         inherit = {"show": False, "title": "", "subtitle": ""}
         if cur == "inherit":
             base = C.resolve(self.cfg, self._selected, 0)
+            base_type = base.get("type", "none")
+            base_label = C.ACTION_TYPES.get(base_type, base_type)
             inherit = {"show": True,
                        "title": f"Uses the “{self.cfg['layers'][0]['name']}” layer's action",
-                       "subtitle": C.ACTION_TYPES[base.get("type", "none")] if base.get("type") in ("none", "passthrough")
-                       else f"{C.ACTION_TYPES[base.get('type', 'none')]}: {model.summarize(self.cfg, base, self.app_name)}"}
+                       "subtitle": base_label if base_type in ("none", "passthrough")
+                       else f"{base_label}: {model.summarize(self.cfg, base, self.app_name)}"}
         steps = []
         if cur == "sequence":
             for i, st in enumerate(action.setdefault("steps", [])):
@@ -183,7 +202,7 @@ class Controller(QObject):
     padConnected = Property(bool, lambda s: s._daemon and s._connected, notify=statusChanged)
     statusKnown = Property(bool, lambda s: s._seen_status, notify=statusChanged)
     statusText = Property(str, _status_text, notify=statusChanged)
-    pad = Property(list, lambda s: model.pad_items(s.cfg, s._layer, s.app_name), notify=padChanged)
+    pad = Property(list, lambda s: s._pad, notify=padChanged)
     selected = Property(str, lambda s: s._selected, notify=editorChanged)
     editor = Property("QVariantMap", lambda s: s._editor, notify=editorChanged)
     revision = Property(int, lambda s: s._revision, notify=revisionChanged)
@@ -202,17 +221,22 @@ class Controller(QObject):
     def selectControl(self, cid):
         if cid not in [c["id"] for c in self.cfg["controls"]]:
             return
+        if cid != self._selected:
+            self._cancel_relearn()
         self._selected = cid
         self._open_step = -1
         self._rebuild()
 
     @Slot(int)
     def selectLayer(self, i):
-        if 0 <= i < len(self.cfg["layers"]) and i != self._layer:
-            self._layer = i
-            self._open_step = -1
-            self.layersChanged.emit()
-            self._rebuild()
+        if 0 <= i < len(self.cfg["layers"]):
+            if not self._seen_status:
+                self._layer_pinned = True
+            if i != self._layer:
+                self._layer = i
+                self._open_step = -1
+                self.layersChanged.emit()
+                self._rebuild()
 
     @Slot(str)
     def addLayer(self, name):
@@ -246,7 +270,14 @@ class Controller(QObject):
         if self._layer == 0:
             self.toast.emit("The base layer can't be deleted")
             return
+        deleted_id = self.cfg["layers"][self._layer].get("id")
         del self.cfg["layers"][self._layer]
+        if deleted_id:
+            for layer in self.cfg["layers"]:
+                for action in layer.get("bindings", {}).values():
+                    for a in [action] + (action.get("steps", []) if action.get("type") == "sequence" else []):
+                        if a.get("type") == "layer" and str(a.get("value")) == deleted_id:
+                            a["value"] = "next"
         self._layer = max(0, self._layer - 1)
         self.layersChanged.emit()
         self._rebuild()
@@ -254,6 +285,7 @@ class Controller(QObject):
 
     @Slot()
     def makeActive(self):
+        self.flush()
         self._link.request({"cmd": "set_layer", "layer": self._layer},
                            lambda r: r is None and self.toast.emit("Service not running"))
 
@@ -284,6 +316,8 @@ class Controller(QObject):
         else:
             action[field] = value
         self._set_binding(action)
+        if self._editor:
+            self._editor["action"] = copy.deepcopy(action)
         self._edited()
 
     @Slot(int, str, "QVariant")
@@ -293,7 +327,24 @@ class Controller(QObject):
         if action.get("type") != "sequence" or not 0 <= i < len(steps):
             return
         steps[i][field] = value
+        ed_steps = self._editor.get("steps", [])
+        if 0 <= i < len(ed_steps):
+            ed_steps[i]["action"] = copy.deepcopy(steps[i])
         self._edited()
+
+    @Slot(result="QVariantMap")
+    @Slot(int, result="QVariantMap")
+    def currentAction(self, _rev=0):
+        return copy.deepcopy(self._binding() or {"type": "none"})
+
+    @Slot(int, result="QVariantMap")
+    @Slot(int, int, result="QVariantMap")
+    def stepAction(self, i, _rev=0):
+        action = self._binding() or {}
+        steps = action.get("steps", [])
+        if action.get("type") != "sequence" or not 0 <= i < len(steps):
+            return {}
+        return copy.deepcopy(steps[i])
 
     @Slot(str)
     def setLabel(self, text):
@@ -373,6 +424,7 @@ class Controller(QObject):
     def comboFromModifier(self, scan):
         return model.combo_from_modifier(scan)
 
+    @Slot(str, result="QVariantMap")
     @Slot(str, int, result="QVariantMap")
     def validateShortcut(self, text, _revision=0):
         preview, err = keys.validate_sequence(text)
@@ -391,25 +443,29 @@ class Controller(QObject):
     @Slot(str, result=str)
     def appIcon(self, app_id):
         self._ensure_apps()
-        icon = next((a.icon for a in self._apps if a.id == app_id), "")
-        return icon if self.hasIcon(icon) else ""
+        app = self._apps_by_id.get(app_id)
+        return app.icon if (app and self.hasIcon(app.icon)) else ""
 
     @Slot(str, result=bool)
     def hasIcon(self, name):
-        import os
-        from PySide6.QtGui import QIcon
         if not name:
             return False
-        return os.path.isfile(name) if name.startswith("/") else QIcon.hasThemeIcon(name)
+        cached = self._icon_cache.get(name)
+        if cached is not None:
+            return cached
+        ok = os.path.isfile(name) if name.startswith("/") else QIcon.hasThemeIcon(name)
+        self._icon_cache[name] = ok
+        return ok
 
     @Slot("QVariant", result=str)
     def localPath(self, url):
-        path = QUrl(url).toLocalFile() if not isinstance(url, QUrl) else url.toLocalFile()
-        return path or str(url)
+        if isinstance(url, QUrl):
+            return url.toLocalFile() or url.toString()
+        text = str(url or "")
+        return QUrl(text).toLocalFile() or text
 
     @Slot(str, result=QUrl)
     def folderUrl(self, path):
-        import os
         p = os.path.expanduser(path.strip() or "~")
         return QUrl.fromLocalFile(p if os.path.isdir(p) else os.path.expanduser("~"))
 
@@ -440,14 +496,38 @@ class Controller(QObject):
     def test(self):
         self._run_test(C.resolve(self.cfg, self._selected, self._layer))
 
+    def _cancel_relearn(self, send_cancel=True):
+        was_active = self._relearn_active
+        self._relearn_active = False
+        self._relearn_gen += 1
+        req, self._relearn_req = self._relearn_req, None
+        if req is not None:
+            req.cancel()
+        elif was_active and send_cancel:
+            self._link.request({"cmd": "cancel_learn"})
+
     @Slot()
     def relearn(self):
+        if self._wizard is not None:
+            return
+        self._cancel_relearn(send_cancel=True)
         self.toast.emit("Press the key on your pad now…")
         cid = self._selected
+        self._relearn_gen += 1
+        gen = self._relearn_gen
+        self._relearn_active = True
 
         def done(res):
-            if not res or "signature" not in res:
-                self.toast.emit("No key detected" if res else "Service not running")
+            if gen != self._relearn_gen or self._wizard is not None:
+                return
+            self._relearn_active = False
+            self._relearn_req = None
+            if res is None:
+                self.toast.emit("Service not running")
+                return
+            if "signature" not in res:
+                if res.get("error") != "cancelled":
+                    self.toast.emit("No key detected")
                 return
             sig = res["signature"]
             me = self._ctl(cid)
@@ -460,20 +540,36 @@ class Controller(QObject):
             me.pop("board_index", None)
             self.schedule_save()
             self._rebuild()
-        self._link.request({"cmd": "learn", "timeout": 10}, done, timeout_ms=12000)
+
+        req = self._link.request({"cmd": "learn", "timeout": 10}, done, timeout_ms=12000)
+        if self._relearn_active and gen == self._relearn_gen:
+            self._relearn_req = req
 
     @Slot()
     def startService(self):
+        if self._service_proc is not None:
+            return
         p = QProcess(self)
+        self._service_proc = p
 
-        def finished(code, _status):
-            if code:
+        def cleanup():
+            if self._service_proc is p:
+                self._service_proc = None
+            p.deleteLater()
+
+        def finished(code, status):
+            if code or status != QProcess.ExitStatus.NormalExit:
                 self.toast.emit("Couldn’t start the service. Is the macropad package installed?")
             else:
                 self._link.reconnect_now()
-            p.deleteLater()
+            cleanup()
+
+        def failed(_err):
+            self.toast.emit("Couldn’t start the service: systemctl is missing")
+            cleanup()
+
         p.finished.connect(finished)
-        p.errorOccurred.connect(lambda _e: self.toast.emit("Couldn’t start the service: systemctl is missing"))
+        p.errorOccurred.connect(failed)
         p.start("systemctl", ["--user", "start", "macropad.service"])
 
     def on_daemon_event(self, msg: dict):
@@ -481,18 +577,29 @@ class Controller(QObject):
             daemon = bool(msg.get("daemon", True))
             first = not self._seen_status
             prev_active = self._active
+            prev_daemon = self._daemon
+            prev_connected = self._connected
+            prev_layer = self._layer
             self._seen_status = True
-            if daemon and msg.get("layer") is not None and (msg["layer"] != self._active or first):
-                self._active = int(msg["layer"])
-                # Only auto-follow if this is the initial sync or the user was viewing the active layer.
-                if (first or self._layer == prev_active) and self._active < len(self.cfg["layers"]) and self._active != self._layer:
-                    self._layer = self._active
-                    self._open_step = -1
-                    self._rebuild()
+            raw_layer = msg.get("layer")
+            if daemon and raw_layer is not None and not isinstance(raw_layer, bool):
+                try:
+                    layer_val = int(raw_layer)
+                except (TypeError, ValueError):
+                    layer_val = None
+                if layer_val is not None and 0 <= layer_val < len(self.cfg["layers"]) and (layer_val != self._active or first):
+                    self._active = layer_val
+                    # Only auto-follow if initial sync (unpinned) or user was viewing the active layer.
+                    if ((first and not self._layer_pinned) or self._layer == prev_active) and self._active != self._layer:
+                        self._layer = self._active
+                        self._open_step = -1
+                        self._rebuild()
             self._daemon = daemon
             self._connected = daemon and bool(msg.get("connected", False))
-            self.layersChanged.emit()
-            self.statusChanged.emit()
+            if (first or self._active != prev_active or self._daemon != prev_daemon
+                    or self._connected != prev_connected or self._layer != prev_layer):
+                self.layersChanged.emit()
+                self.statusChanged.emit()
         elif msg.get("event") == "press" and msg.get("control"):
             self.flash.emit(msg["control"])
 
@@ -516,6 +623,10 @@ class Controller(QObject):
             self.save_now()
 
     # ------------------------------------------------------------------ pad hardware (board memory)
+    def _emit_board_done(self, payload: dict):
+        if shiboken6.isValid(self):
+            self._boardDone.emit(payload)
+
     def _probe_board(self):
         """Read the pad's keymap off the main thread; the result lands in `hardware`."""
         self._hw_gen += 1
@@ -525,20 +636,23 @@ class Controller(QObject):
             self.hardwareChanged.emit()
 
         def work():
-            try:
-                with self._board_factory() as b:
-                    keymap, factory = b.keymap(), b.factory()
-            except (board.BoardError, OSError) as ex:
-                msg = str(ex)
-                self._boardDone.emit({"gen": gen, "kind": "probe", "state": "unreachable",
-                                      "message": msg[:1].upper() + msg[1:]})
-                return
+            with self._board_lock:
+                if gen != self._hw_gen:
+                    return
+                try:
+                    with self._board_factory() as b:
+                        keymap, factory = b.keymap(), b.factory()
+                except (board.BoardError, OSError) as ex:
+                    msg = str(ex)
+                    self._emit_board_done({"gen": gen, "kind": "probe", "state": "unreachable",
+                                           "message": msg[:1].upper() + msg[1:]})
+                    return
             idx = model.board_index(ctl, keymap)
             if idx is None:
-                self._boardDone.emit({"gen": gen, "kind": "probe", "state": "nomatch"})
+                self._emit_board_done({"gen": gen, "kind": "probe", "state": "nomatch"})
                 return
-            self._boardDone.emit({"gen": gen, "kind": "probe", "state": "ok", "index": idx,
-                                  "stored": model.describe_stored(keymap, factory, idx)})
+            self._emit_board_done({"gen": gen, "kind": "probe", "state": "ok", "index": idx,
+                                   "stored": model.describe_stored(keymap, factory, idx)})
         threading.Thread(target=work, daemon=True).start()
 
     @Slot(object)
@@ -552,7 +666,8 @@ class Controller(QObject):
             ctl = self._ctl()
             if ctl.get("board_index") != res["index"]:
                 ctl["board_index"] = res["index"]
-                self.schedule_save()
+                if not self._load_error:
+                    self.schedule_save()
         self._hw = {k: v for k, v in res.items() if k not in ("gen", "kind")}
         self.hardwareChanged.emit()
 
@@ -560,38 +675,42 @@ class Controller(QObject):
     def writePreview(self):
         """Words for the confirmation dialog of the pending 'Store on pad'."""
         value = (self._binding() or {}).get("value", "")
-        return {"label": self._ctl()["label"], "combo": keys.pretty_combo(value)}
+        return {"label": self._ctl()["label"], "combo": keys.pretty_combo(str(value or ""))}
 
     @Slot(bool)
     def boardWrite(self, factory_default):
         """Store the current shortcut (or the factory default) in the pad's memory, verified."""
-        if self._hw.get("state") != "ok":
+        if self._hw.get("state") != "ok" or self._writing:
             return
+        self._writing = True
         idx = self._hw["index"]
         ctl_id = self._selected
-        combo = None if factory_default else (self._binding() or {}).get("value", "").strip()
+        raw_val = (self._binding() or {}).get("value", "")
+        combo = None if factory_default else (raw_val if isinstance(raw_val, str) else "").strip()
         others = [dict(c) for c in self.cfg["controls"] if c["id"] != ctl_id]
 
         def work():
-            try:
-                with self._board_factory() as b:
-                    entry = board.encode(combo) if combo else b.factory()[idx]
-                    new_combo, new_sig = board.decode(entry)
-                    if not new_sig:
-                        raise board.BoardError(f"the app couldn't recognise “{new_combo}” afterwards")
-                    clash = next((c for c in others if c["signature"] == new_sig), None)
-                    if clash:
-                        raise board.BoardError(f"{clash['label']} already sends {keys.pretty_combo(new_sig)}; "
-                                               "the app couldn't tell the two keys apart")
-                    b.write_key(idx, entry)
-            except (board.BoardError, ValueError, OSError) as ex:
-                self._boardDone.emit({"kind": "write", "error": str(ex)})
-                return
-            self._boardDone.emit({"kind": "write", "ctl": ctl_id, "idx": idx, "combo": combo,
-                                  "sig": new_sig, "new_combo": new_combo})
+            with self._board_lock:
+                try:
+                    with self._board_factory() as b:
+                        entry = board.encode(combo) if combo else b.factory()[idx]
+                        new_combo, new_sig = board.decode(entry)
+                        if not new_sig:
+                            raise board.BoardError(f"the app couldn't recognise “{new_combo}” afterwards")
+                        clash = next((c for c in others if c["signature"] == new_sig), None)
+                        if clash:
+                            raise board.BoardError(f"{clash['label']} already sends {keys.pretty_combo(new_sig)}; "
+                                                   "the app couldn't tell the two keys apart")
+                        b.write_key(idx, entry)
+                except (board.BoardError, ValueError, OSError) as ex:
+                    self._emit_board_done({"kind": "write", "error": str(ex)})
+                    return
+                self._emit_board_done({"kind": "write", "ctl": ctl_id, "idx": idx, "combo": combo,
+                                       "sig": new_sig, "new_combo": new_combo})
         threading.Thread(target=work, daemon=True).start()
 
     def _on_write_done(self, res):
+        self._writing = False
         if res.get("error"):
             self.toast.emit(f"Not written: {res['error']}")
             return
@@ -617,6 +736,7 @@ class Controller(QObject):
 
     @Slot()
     def startIdentify(self):
+        self._cancel_relearn(send_cancel=True)
         self._wizard = model.IdentifyWizard(self.cfg)
         self.identifyChanged.emit()
         self._listen()
@@ -652,8 +772,18 @@ class Controller(QObject):
             return
         self._wizard_gen += 1
         w = self._wizard
+
+        def after_cancel(r):
+            if self._wizard is not w:
+                return
+            if r is None:
+                w.note = "The background service isn't responding"
+                self.identifyChanged.emit()
+                return
+            self._after(w.skip())
+
         # Cancel first, then advance, so the cancel can't hit the next step's learn.
-        self._link.request({"cmd": "cancel_learn"}, lambda r: self._wizard is w and self._after(w.skip()))
+        self._link.request({"cmd": "cancel_learn"}, after_cancel)
 
     @Slot()
     def cancelIdentify(self):

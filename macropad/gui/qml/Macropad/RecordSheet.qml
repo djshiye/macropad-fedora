@@ -6,12 +6,13 @@ Sheet {
     id: root
     property var done: null
     property string held: ""
-    property int loneModScan: 0
+    property var pressedMods: []
+    property bool chordDirty: false
     title: "Press a shortcut"
     body: "Press any key combination (or tap a lone modifier like Super). Esc cancels."
     preferredWidth: 380
-    onOpened: { held = ""; loneModScan = 0; catcher.forceActiveFocus() }
-    onClosed: { done = null; loneModScan = 0 }
+    onOpened: { held = ""; pressedMods = []; chordDirty = false; catcher.forceActiveFocus() }
+    onClosed: { done = null; pressedMods = []; chordDirty = false }
 
     function modsText(m) {
         const parts = []
@@ -30,26 +31,33 @@ Sheet {
         Keys.onShortcutOverride: (e) => e.accepted = true      // no app shortcut may steal the press
         Keys.onPressed: (e) => {
             e.accepted = true
+            if (e.isAutoRepeat)
+                return
             if (e.key === Qt.Key_Escape && !(e.modifiers & (Qt.ControlModifier | Qt.ShiftModifier | Qt.AltModifier | Qt.MetaModifier))) {
                 root.close()
                 return
             }
             const combo = backend.comboFromKey(e.nativeScanCode, e.modifiers)
             if (combo === "") {
-                root.loneModScan = e.nativeScanCode
+                if (root.pressedMods.indexOf(e.nativeScanCode) === -1)
+                    root.pressedMods = root.pressedMods.concat([e.nativeScanCode])
+                if (root.pressedMods.length > 1)
+                    root.chordDirty = true
                 root.held = root.modsText(e.modifiers)
                 return
             }
-            root.loneModScan = 0
+            root.pressedMods = []
+            root.chordDirty = false
             const cb = root.done
             root.close()
             if (cb) cb(combo)
         }
         Keys.onReleased: (e) => {
             e.accepted = true
-            if (root.loneModScan !== 0 && e.nativeScanCode === root.loneModScan) {
+            const hadMods = root.pressedMods.length > 0
+            root.pressedMods = root.pressedMods.filter(function (sc) { return sc !== e.nativeScanCode })
+            if (hadMods && !root.chordDirty && root.pressedMods.length === 0) {
                 const mod = backend.comboFromModifier(e.nativeScanCode)
-                root.loneModScan = 0
                 if (mod !== "") {
                     const cb = root.done
                     root.close()
@@ -57,7 +65,9 @@ Sheet {
                     return
                 }
             }
-            root.held = root.modsText(e.modifiers & ~0)
+            if (root.pressedMods.length === 0)
+                root.chordDirty = false
+            root.held = root.modsText(e.modifiers)
         }
         Rectangle {
             anchors.fill: parent
@@ -79,5 +89,5 @@ Sheet {
             }
         }
     }
-    actions: [ Btn { text: "Cancel"; onClicked: root.close() } ]
+    actions: [ Btn { text: "Cancel"; focusPolicy: Qt.NoFocus; onClicked: root.close() } ]
 }

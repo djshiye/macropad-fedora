@@ -33,9 +33,12 @@ _PRETTY = {
 
 # Keys the virtual output device may emit: the keyboard range, skipping mouse/joystick buttons.
 EMIT_KEYS = [c for c in range(1, 0x2c0) if c < 0x100 or c >= 0x160]
+_EMIT_KEY_SET = set(EMIT_KEYS)
 
 
 def is_valid_code(code):
+    if code not in _EMIT_KEY_SET:
+        return False
     n = e.KEY.get(code)
     if isinstance(n, (list, tuple)):
         n = next((x for x in n if x != "KEY_MIN_INTERESTING"), None)
@@ -53,7 +56,7 @@ def code_of(name):
     n = name.strip()
     n = ALIASES.get(n.lower(), n.upper())
     code = e.ecodes.get("KEY_" + n)
-    if code is None:
+    if code is None or code not in _EMIT_KEY_SET:
         raise ValueError(f"unknown key '{name}'")
     return code
 

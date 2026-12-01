@@ -49,71 +49,72 @@ ColumnLayout {
                 }
             }
 
-            // Recreated whenever the editor is rebuilt, so the fields always show the current action.
-            Repeater {
-                model: [root.ed]
-                delegate: ColumnLayout {
-                    required property var modelData
-                    readonly property var e: modelData
-                    Layout.fillWidth: true
-                    spacing: 14
+            ColumnLayout {
+                Layout.fillWidth: true
+                spacing: 14
 
-                    ActionFields {
-                        visible: e.type !== "sequence"
+                ActionFields {
+                    visible: (root.ed.type || "none") !== "sequence"
+                    Layout.fillWidth: true
+                    type: root.ed.type || "none"
+                    action: root.ed.action || ({})
+                    layerTargets: root.ed.layerTargets || []
+                    onEdit: (field, value) => backend.setField(field, value)
+                }
+                StepsEditor {
+                    visible: (root.ed.type || "none") === "sequence"
+                    Layout.fillWidth: true
+                    steps: root.ed.steps || []
+                    stepTypes: root.ed.stepTypes || []
+                    layerTargets: root.ed.layerTargets || []
+                    openStep: root.ed.openStep !== undefined ? root.ed.openStep : -1
+                }
+                Labeled {
+                    visible: !!root.ed.hasName
+                    Layout.fillWidth: true
+                    label: "Short name (optional)"
+                    Field {
+                        id: shortNameField
                         Layout.fillWidth: true
-                        type: e.type
-                        action: e.action
-                        layerTargets: e.layerTargets
-                        onEdit: (field, value) => backend.setField(field, value)
-                    }
-                    StepsEditor {
-                        visible: e.type === "sequence"
-                        Layout.fillWidth: true
-                        steps: e.steps
-                        stepTypes: e.stepTypes
-                        layerTargets: e.layerTargets
-                        openStep: e.openStep
-                    }
-                    Labeled {
-                        visible: !!e.hasName
-                        Layout.fillWidth: true
-                                                label: "Short name (optional)"
-                        Field {
-                            Layout.fillWidth: true
-                            text: e.action && e.action.name ? e.action.name : ""
-                            placeholderText: "Shown on the key, e.g. “Copy”"
-                            onTextEdited: backend.setField("name", text)
+                        text: root.ed.action && root.ed.action.name ? root.ed.action.name : ""
+                        placeholderText: "Shown on the key, e.g. “Copy”"
+                        onTextEdited: backend.setField("name", text)
+                        Connections {
+                            target: root
+                            function onEdChanged() {
+                                shortNameField.text = root.ed.action && root.ed.action.name ? root.ed.action.name : ""
+                            }
                         }
                     }
-                    Rectangle {      // .inline-hint: inherited from the base layer
-                        visible: e.inherit.show
-                        Layout.fillWidth: true
-                        implicitHeight: inh.implicitHeight + 20
-                        radius: 12
-                        color: Theme.alpha(Theme.accent, 0.12)
-                        ColumnLayout {
-                            id: inh
-                            x: 14; y: 10
-                            width: parent.width - 28
-                            spacing: 2
-                            Text { Layout.fillWidth: true; text: e.inherit.title; wrapMode: Text.WordWrap; font.pixelSize: Theme.fsBody; font.weight: Font.DemiBold; color: Theme.text }
-                            Text { Layout.fillWidth: true; text: e.inherit.subtitle; wrapMode: Text.WordWrap; font.pixelSize: Theme.fsCallout; color: Theme.text2 }
-                        }
+                }
+                Rectangle {      // .inline-hint: inherited from the base layer
+                    visible: !!(root.ed.inherit && root.ed.inherit.show)
+                    Layout.fillWidth: true
+                    implicitHeight: inh.implicitHeight + 20
+                    radius: 12
+                    color: Theme.alpha(Theme.accent, 0.12)
+                    ColumnLayout {
+                        id: inh
+                        x: 14; y: 10
+                        width: parent.width - 28
+                        spacing: 2
+                        Text { Layout.fillWidth: true; text: root.ed.inherit ? root.ed.inherit.title : ""; wrapMode: Text.WordWrap; font.pixelSize: Theme.fsBody; font.weight: Font.DemiBold; color: Theme.text }
+                        Text { Layout.fillWidth: true; text: root.ed.inherit ? root.ed.inherit.subtitle : ""; wrapMode: Text.WordWrap; font.pixelSize: Theme.fsCallout; color: Theme.text2 }
                     }
-                    ColumnLayout {      // any single step-able action can grow into a chain
-                        visible: !!e.canChain
+                }
+                ColumnLayout {      // any single step-able action can grow into a chain
+                    visible: !!root.ed.canChain
+                    Layout.fillWidth: true
+                    spacing: 4
+                    Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.hairline; Layout.bottomMargin: 6 }
+                    StepTypeButton { text: "Add another step"; stepTypes: root.ed.stepTypes || [] }
+                    Text {
                         Layout.fillWidth: true
-                        spacing: 4
-                        Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.hairline; Layout.bottomMargin: 6 }
-                        StepTypeButton { text: "Add another step"; stepTypes: e.stepTypes }
-                        Text {
-                            Layout.fillWidth: true
-                            Layout.leftMargin: 4
-                            text: "Turns this into a chain: what is set above runs first, then the new step."
-                            wrapMode: Text.WordWrap
-                            font.pixelSize: Theme.fsCallout
-                            color: Theme.text3
-                        }
+                        Layout.leftMargin: 4
+                        text: "Turns this into a chain: what is set above runs first, then the new step."
+                        wrapMode: Text.WordWrap
+                        font.pixelSize: Theme.fsCallout
+                        color: Theme.text3
                     }
                 }
             }
@@ -128,16 +129,19 @@ ColumnLayout {
             width: parent.width
             spacing: 14
             CardHead { Layout.fillWidth: true; icon: "keyboard"; title: "Key"; subtitle: "Its name here, and what the pad itself sends" }
-            Repeater {
-                model: [root.ed]
-                delegate: Labeled {
-                    required property var modelData
+            Labeled {
+                Layout.fillWidth: true
+                label: "Key name"
+                Field {
+                    id: keyNameField
                     Layout.fillWidth: true
-                    label: "Key name"
-                    Field {
-                        Layout.fillWidth: true
-                        text: modelData.label || ""
-                        onTextEdited: backend.setLabel(text)
+                    text: root.ed.label || ""
+                    onTextEdited: backend.setLabel(text)
+                    Connections {
+                        target: root
+                        function onEdChanged() {
+                            keyNameField.text = root.ed.label || ""
+                        }
                     }
                 }
             }

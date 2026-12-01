@@ -36,7 +36,7 @@ Window {
         closeDialogs()
         if (name === "identify") { backend.startIdentify(); identifySheet.open() }
         else if (name === "record") recordSheet.open()
-        else if (name === "apps") { appSheet.current = backend.editor.action ? (backend.editor.action.value || "") : ""; appSheet.open() }
+        else if (name === "apps") { appSheet.current = backend.currentAction(backend.revision).value || ""; appSheet.open() }
         else if (name === "store") storeSheet.ask(false)
         else if (name === "rename") renameSheet.open()
         else if (name === "delete") deleteSheet.open()
@@ -136,7 +136,7 @@ Window {
                         }
                         Text {
                             anchors.verticalCenter: parent.verticalCenter
-                            visible: !win.compact || !layerSwitch.visible
+                            visible: !win.compact
                             text: backend.statusText
                             font.pixelSize: Theme.fsCallout
                             font.weight: Font.DemiBold
@@ -151,12 +151,13 @@ Window {
                     readonly property real room: Math.max(0, 2 * Math.min(header.width / 2 - leftGroup.x - leftGroup.width, rightGroup.x - header.width / 2) - 24)
                     readonly property bool fits: seg.implicitWidth + addLayerBtn.width + 8 <= room
                     anchors.centerIn: parent
-                    width: fits ? seg.implicitWidth + addLayerBtn.width + 8 : Math.min(260, room)
+                    width: fits ? seg.implicitWidth + addLayerBtn.width + 8 : Math.max(addLayerBtn.width + 48, Math.min(260, room))
                     height: 40
                     Row {
                         id: layerSwitch
                         visible: centre.fits
-                        anchors.centerIn: parent
+                        anchors.left: parent.left
+                        anchors.verticalCenter: parent.verticalCenter
                         spacing: 8
                         Segmented {
                             id: seg
@@ -172,7 +173,8 @@ Window {
                         spacing: 8
                         Select {
                             Layout.fillWidth: true
-                            model: backend.layers.map(function (l, i) { return { id: String(i), label: l.name + (l.active ? "  ·  active" : ""), icon: "layers" } })
+                            Layout.minimumWidth: 0
+                            model: !centre.fits ? backend.layers.map(function (l, i) { return { id: String(i), label: l.name + (l.active ? "  ·  active" : ""), icon: "layers" } }) : []
                             currentId: String(backend.layerIndex)
                             onPicked: (id) => backend.selectLayer(parseInt(id))
                         }
@@ -211,11 +213,13 @@ Window {
                 y: header.height
                 width: parent.width
                 height: banner.shown ? banner.height + 10 : 0
+                visible: height > 0
                 clip: true
                 Behavior on height { NumberAnimation { duration: Theme.tMed; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeOut } }
                 Rectangle {
                     id: banner
                     readonly property bool shown: backend.statusKnown && !backend.daemonRunning
+                    visible: bannerSlot.height > 0
                     x: 24; width: parent.width - 48
                     height: bannerRow.implicitHeight + 18
                     radius: 14
@@ -360,13 +364,15 @@ Window {
         id: fileDialog
         property var done: null
         title: "Choose a file"
-        onAccepted: if (done) done(backend.localPath(selectedFile))
+        onAccepted: { const cb = done; done = null; if (cb) cb(backend.localPath(selectedFile)) }
+        onRejected: done = null
     }
     FolderDialog {
         id: folderDialog
         property var done: null
         title: "Choose a folder"
-        onAccepted: if (done) done(backend.homeRelative(backend.localPath(selectedFolder)))
+        onAccepted: { const cb = done; done = null; if (cb) cb(backend.homeRelative(backend.localPath(selectedFolder))) }
+        onRejected: done = null
     }
 
     Connections {

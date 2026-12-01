@@ -43,8 +43,9 @@ def run(*cmd, **kw):
     return subprocess.run(cmd, check=True, text=True, **kw)
 
 
-def header(path):
-    out = run("rpm", "-qp", "--nosignature", "--qf",
+def header(path, rpmdb=None):
+    db_args = ["--dbpath", rpmdb] if rpmdb else []
+    out = run("rpm", *db_args, "-qp", "--nosignature", "--qf",
               "%{NAME}\t%{ARCH}\t%{EPOCHNUM}\t%{VERSION}\t%{RELEASE}\t%{SOURCERPM}", path,
               capture_output=True).stdout
     name, arch, epoch, version, release, sourcerpm = out.split("\t")
@@ -53,9 +54,10 @@ def header(path):
     return name, arch, (epoch, version, release)
 
 
-def signed_ok(path):
+def signed_ok(path, rpmdb=None):
     """True when the package's digests and signature verify against the imported key."""
-    res = subprocess.run(["rpm", "-K", path], capture_output=True, text=True)
+    cmd = ["rpm"] + (["--dbpath", rpmdb] if rpmdb else []) + ["-K", path]
+    res = subprocess.run(cmd, capture_output=True, text=True)
     return res.returncode == 0 and "signatures OK" in res.stdout
 
 
@@ -64,8 +66,8 @@ def fetch(url, dest):
         shutil.copyfileobj(r, f)
 
 
-def fetch_previous(url, dest):
-    """Download the packages of the live rpm/ repository (if there is one)."""
+def fetch_previous(url, dest, skip_names=(), keep=None):
+    """Download kept packages of the live rpm/ repository (if there is one)."""
     base = f"{url}/rpm/"
     try:
         with urllib.request.urlopen(base + "repodata/repomd.xml", timeout=60) as r:
@@ -73,17 +75,43 @@ def fetch_previous(url, dest):
     except urllib.error.HTTPError as e:
         log(f"no live repository at {base} yet (HTTP {e.code}); starting fresh")
         return
-    primary = repomd.find("repo:data[@type='primary']/repo:location", NS).get("href")
+    loc_el = repomd.find("repo:data[@type='primary']/repo:location", NS)
+    if loc_el is None or not loc_el.get("href"):
+        return
+    primary = loc_el.get("href")
     with urllib.request.urlopen(base + primary, timeout=60) as r:
         data = r.read()
     root = ET.fromstring(gzip.decompress(data) if primary.endswith(".gz") else data)
-    for loc in root.iterfind("common:package/common:location", NS):
-        href = loc.get("href")
-        name = os.path.basename(href)
-        if "/" in href.strip("/") or not name.endswith(".rpm"):
-            continue  # only plain files in rpm/ itself
-        log(f"keeping candidate {name}")
-        fetch(base + href, os.path.join(dest, name))
+
+    by_group = {}
+    fallback = []
+    for pkg in root.iterfind("common:package", NS):
+        loc = pkg.find("common:location", NS)
+        if loc is None:
+            continue
+        href = loc.get("href") or ""
+        fname = os.path.basename(href)
+        if "/" in href.strip("/") or not fname.endswith(".rpm") or fname in skip_names:
+            continue  # only plain files in rpm/ itself, not already rebuilt in --new
+        name_el = pkg.find("common:name", NS)
+        arch_el = pkg.find("common:arch", NS)
+        ver_el = pkg.find("common:version", NS)
+        if name_el is not None and arch_el is not None and ver_el is not None:
+            evr = (ver_el.get("epoch") or "0", ver_el.get("ver") or "0", ver_el.get("rel") or "0")
+            by_group.setdefault((name_el.text, arch_el.text), []).append((evr, fname, href))
+        else:
+            fallback.append((fname, href))
+
+    selected = []
+    for entries in by_group.values():
+        entries.sort(key=lambda item: _Cmp(item[0]), reverse=True)
+        for _, fname, href in (entries[:keep] if keep is not None else entries):
+            selected.append((fname, href))
+    selected.extend(fallback)
+
+    for fname, href in selected:
+        log(f"keeping candidate {fname}")
+        fetch(base + href, os.path.join(dest, fname))
 
 
 def main():
@@ -105,78 +133,105 @@ def main():
     p.add_argument("--legacy-releases", default="44-50", help='"44-50", or "none"')
     a = p.parse_args()
 
-    site = a.site
-    pool = os.path.join(site, "rpm")
-    os.makedirs(pool, exist_ok=True)
-
-    # rpm -K needs the key in the rpm database.
-    run("rpm", "--import", a.key)
-
-    candidates = []  # (path, is_new)
-    for f in sorted(os.listdir(a.new)):
-        if f.endswith(".rpm"):
-            candidates.append((os.path.join(a.new, f), True))
-    prev = a.prev
-    tmp = None
-    if a.fetch and not prev:
-        tmp = prev = tempfile.mkdtemp()
-        fetch_previous(a.url, prev)
-    if prev and os.path.isdir(prev):
-        for f in sorted(os.listdir(prev)):
-            if f.endswith(".rpm"):
-                candidates.append((os.path.join(prev, f), False))
-    if not any(new for _, new in candidates):
-        sys.exit("no new packages")
-
-    groups = {}
-    for path, new in candidates:
-        name, arch, evr = header(path)
-        if name.endswith(("-debuginfo", "-debugsource")):
-            continue
-        if not signed_ok(path):
-            if new:
-                sys.exit(f"{os.path.basename(path)} is not signed with the repository key")
-            log(f"dropping {os.path.basename(path)}: not signed with the repository key")
-            continue
-        groups.setdefault((name, arch), {})[os.path.basename(path)] = (evr, path)
-
-    for (name, arch), files in sorted(groups.items()):
-        order = sorted(files.items(), key=lambda kv: _Cmp(kv[1][0]), reverse=True)
-        for fname, (_, path) in order[: a.keep]:
-            log(f"publish {fname}")
-            shutil.copy2(path, os.path.join(pool, fname))
-        for fname, _ in order[a.keep:]:
-            log(f"prune   {fname}")
-    if tmp:
-        shutil.rmtree(tmp)
-
-    def sign_repomd(repodata):
-        repomd = os.path.join(repodata, "repomd.xml")
-        run("gpg", "--batch", "--yes", "--detach-sign", "--armor", "-o", repomd + ".asc", repomd)
-
-    log("createrepo_c rpm/")
-    run("createrepo_c", "--general-compress-type", "gz", pool)
-    sign_repomd(os.path.join(pool, "repodata"))
-
-    legacy = [] if a.legacy_releases == "none" else range(
-        int(a.legacy_releases.split("-")[0]), int(a.legacy_releases.split("-")[-1]) + 1)
-    for n in legacy:
-        out = os.path.join(site, a.legacy.format(N=n))
-        os.makedirs(out, exist_ok=True)
-        log(f"legacy metadata {a.legacy.format(N=n)}/ -> rpm/")
-        run("createrepo_c", "--general-compress-type", "gz", "--baseurl", f"{a.url}/rpm/",
-            "--outputdir", out, pool, stdout=subprocess.DEVNULL)
-        sign_repomd(os.path.join(out, "repodata"))
-
-    shutil.copy2(a.key, os.path.join(site, KEY_NAME))
-    shutil.copy2(a.repo_file, os.path.join(site, f"{a.app}.repo"))
-    if a.icon:
-        shutil.copy2(a.icon, os.path.join(site, "icon.svg"))
-    open(os.path.join(site, ".nojekyll"), "w").close()
+    site_abs = os.path.abspath(a.site)
+    parent = os.path.dirname(site_abs)
+    os.makedirs(parent, exist_ok=True)
     fpr = fingerprint(a.key)
-    with open(os.path.join(site, "index.html"), "w") as f:
-        f.write(landing_page(a, fpr, sorted(os.listdir(pool))))
-    log(f"site ready in {site} (key {fpr})")
+
+    rpmdb = tempfile.mkdtemp(prefix=".dnf-repo-rpmdb-")
+    stage = tempfile.mkdtemp(prefix=".dnf-repo-stage-", dir=parent)
+    os.chmod(stage, 0o755)
+    tmp_prev = None
+    try:
+        pool = os.path.join(stage, "rpm")
+        os.makedirs(pool, exist_ok=True)
+
+        # Verify signatures against an isolated rpmdb so host /var/lib/rpm is untouched.
+        run("rpm", "--dbpath", rpmdb, "--import", a.key)
+
+        new_files = [f for f in sorted(os.listdir(a.new)) if f.endswith(".rpm")]
+        if not new_files:
+            sys.exit("no new packages")
+
+        candidates = []  # (path, is_new); prev first so new always wins on duplicate filenames
+        prev = a.prev
+        if a.fetch and not prev:
+            tmp_prev = prev = tempfile.mkdtemp(prefix=".dnf-repo-prev-")
+            fetch_previous(a.url, prev, skip_names=set(new_files), keep=a.keep)
+        if prev and os.path.isdir(prev):
+            for f in sorted(os.listdir(prev)):
+                if f.endswith(".rpm"):
+                    candidates.append((os.path.join(prev, f), False))
+        for f in new_files:
+            candidates.append((os.path.join(a.new, f), True))
+
+        groups = {}
+        for path, new in candidates:
+            name, arch, evr = header(path, rpmdb)
+            if name.endswith(("-debuginfo", "-debugsource")):
+                continue
+            if not signed_ok(path, rpmdb):
+                if new:
+                    sys.exit(f"{os.path.basename(path)} is not signed with the repository key")
+                log(f"dropping {os.path.basename(path)}: not signed with the repository key")
+                continue
+            groups.setdefault((name, arch), {})[os.path.basename(path)] = (evr, path)
+
+        published_non_src = []
+        for (name, arch), files in sorted(groups.items()):
+            order = sorted(files.items(), key=lambda kv: _Cmp(kv[1][0]), reverse=True)
+            for fname, (evr, path) in order[: a.keep]:
+                log(f"publish {fname}")
+                shutil.copy2(path, os.path.join(pool, fname))
+                if arch != "src":
+                    published_non_src.append((evr, fname))
+            for fname, _ in order[a.keep:]:
+                log(f"prune   {fname}")
+
+        def sign_repomd(repodata):
+            repomd = os.path.join(repodata, "repomd.xml")
+            run("gpg", "--batch", "--yes", "--detach-sign", "--armor",
+                "-u", fpr, "-o", repomd + ".asc", repomd)
+
+        log("createrepo_c rpm/")
+        run("createrepo_c", "--general-compress-type", "gz", pool)
+        sign_repomd(os.path.join(pool, "repodata"))
+
+        legacy = [] if a.legacy_releases == "none" else range(
+            int(a.legacy_releases.split("-")[0]), int(a.legacy_releases.split("-")[-1]) + 1)
+        for n in legacy:
+            out = os.path.join(stage, a.legacy.format(N=n))
+            os.makedirs(out, exist_ok=True)
+            log(f"legacy metadata {a.legacy.format(N=n)}/ -> rpm/")
+            run("createrepo_c", "--general-compress-type", "gz", "--baseurl", f"{a.url}/rpm/",
+                "--outputdir", out, pool, stdout=subprocess.DEVNULL)
+            sign_repomd(os.path.join(out, "repodata"))
+
+        shutil.copy2(a.key, os.path.join(stage, KEY_NAME))
+        shutil.copy2(a.repo_file, os.path.join(stage, f"{a.app}.repo"))
+        if a.icon:
+            shutil.copy2(a.icon, os.path.join(stage, "icon.svg"))
+        open(os.path.join(stage, ".nojekyll"), "w").close()
+        published_non_src.sort(key=lambda item: _Cmp(item[0]))
+        ordered_pkgs = [fname for _, fname in published_non_src]
+        with open(os.path.join(stage, "index.html"), "w") as f:
+            f.write(landing_page(a, fpr, ordered_pkgs))
+
+        backup = None
+        if os.path.lexists(site_abs):
+            backup = tempfile.mkdtemp(prefix=".dnf-repo-old-", dir=parent)
+            os.rmdir(backup)
+            os.replace(site_abs, backup)
+        os.replace(stage, site_abs)
+        if backup:
+            shutil.rmtree(backup, ignore_errors=True)
+        log(f"site ready in {a.site} (key {fpr})")
+    finally:
+        shutil.rmtree(rpmdb, ignore_errors=True)
+        if tmp_prev:
+            shutil.rmtree(tmp_prev, ignore_errors=True)
+        if os.path.exists(stage):
+            shutil.rmtree(stage, ignore_errors=True)
 
 
 class _Cmp:

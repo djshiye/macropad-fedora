@@ -4,11 +4,21 @@ from __future__ import annotations
 import os
 import re
 import unicodedata
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Mapping, Optional, Sequence
 
 _ESCAPES = {"s": " ", "n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
+_LIST_KEYS = frozenset({"OnlyShowIn", "NotShowIn", "Keywords"})
+
+
+def _fold(s: str) -> str:
+    d = unicodedata.normalize("NFKD", s)
+    return "".join(c for c in d if not unicodedata.combining(c)).casefold()
+
+
+def _words(s: str) -> list[str]:
+    return [w for w in re.split(r"[\s.\-_]+", _fold(s)) if w]
 
 
 @dataclass(frozen=True)
@@ -19,6 +29,15 @@ class DesktopApp:
     generic_name: str
     keywords: tuple[str, ...]
     comment: str
+    _name_fold: str = field(init=False, repr=False, compare=False)
+    _name_words: tuple[str, ...] = field(init=False, repr=False, compare=False)
+    _other_words: tuple[str, ...] = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self):
+        object.__setattr__(self, "_name_fold", _fold(self.name))
+        object.__setattr__(self, "_name_words", tuple(_words(self.name)))
+        other = _words(self.generic_name) + _words(self.id) + [w for k in self.keywords for w in _words(k)]
+        object.__setattr__(self, "_other_words", tuple(other))
 
 
 def data_dirs(env: Optional[Mapping[str, str]] = None) -> list[str]:
@@ -29,8 +48,38 @@ def data_dirs(env: Optional[Mapping[str, str]] = None) -> list[str]:
     return [os.path.join(b, "applications") for b in bases]
 
 
-def _unescape(value: str) -> str:
-    return re.sub(r"\\(.)", lambda m: _ESCAPES.get(m.group(1), m.group(0)), value)
+def _unescape(value: str, *, semicolon: bool = False) -> str:
+    esc = {**_ESCAPES, ";": ";"} if semicolon else _ESCAPES
+    return re.sub(r"\\(.)", lambda m: esc.get(m.group(1), m.group(0)), value)
+
+
+def _split_list(raw_value: str) -> list[str]:
+    """Split an XDG string list on unescaped ';' and unescape each non-empty item."""
+    if not raw_value:
+        return []
+    parts: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(raw_value)
+    while i < n:
+        ch = raw_value[i]
+        if ch == "\\" and i + 1 < n:
+            buf.append(raw_value[i:i + 2])
+            i += 2
+        elif ch == ";":
+            item = _unescape("".join(buf), semicolon=True)
+            if item:
+                parts.append(item)
+            buf.clear()
+            i += 1
+        else:
+            buf.append(ch)
+            i += 1
+    if buf:
+        item = _unescape("".join(buf), semicolon=True)
+        if item:
+            parts.append(item)
+    return parts
 
 
 def _locale_keys(env: Mapping[str, str]) -> list[str]:
@@ -84,7 +133,7 @@ def _parse(path: str, locales: list[str]) -> Optional[dict[str, str]]:
             if lk in variants:
                 out[base] = variants[lk]
                 break
-    return {k: _unescape(v) for k, v in out.items()}
+    return {k: v if k in _LIST_KEYS else _unescape(v) for k, v in out.items()}
 
 
 def _which(cmd: str, path: str) -> bool:
@@ -102,8 +151,8 @@ def _should_show(e: Mapping[str, str], env: Mapping[str, str]) -> bool:
     if e.get("NoDisplay", "").lower() == "true" or e.get("Hidden", "").lower() == "true":
         return False
     desktops = [d for d in env.get("XDG_CURRENT_DESKTOP", "").split(":") if d]
-    only = [d for d in e.get("OnlyShowIn", "").split(";") if d]
-    not_in = [d for d in e.get("NotShowIn", "").split(";") if d]
+    only = _split_list(e.get("OnlyShowIn", ""))
+    not_in = _split_list(e.get("NotShowIn", ""))
     if only and not any(d in only for d in desktops):
         return False
     if any(d in not_in for d in desktops):
@@ -140,35 +189,26 @@ def list_apps(dirs: Optional[Sequence[str]] = None,
                     name=entry["Name"],
                     icon=entry.get("Icon", ""),
                     generic_name=entry.get("GenericName", ""),
-                    keywords=tuple(k for k in entry.get("Keywords", "").split(";") if k),
+                    keywords=tuple(_split_list(entry.get("Keywords", ""))),
                     comment=entry.get("Comment", ""),
                 ))
     return sorted(apps, key=lambda a: (a.name.casefold(), a.id))
-
-
-def _fold(s: str) -> str:
-    d = unicodedata.normalize("NFKD", s)
-    return "".join(c for c in d if not unicodedata.combining(c)).casefold()
-
-
-def _words(s: str) -> list[str]:
-    return [w for w in re.split(r"[\s.\-_]+", _fold(s)) if w]
 
 
 def search(apps: Sequence[DesktopApp], query: str) -> list[DesktopApp]:
     terms = _fold(query).split()
     if not terms:
         return list(apps)
+    q = " ".join(terms)
     ranked: list[tuple[int, int, DesktopApp]] = []
     for idx, a in enumerate(apps):
-        name = _fold(a.name)
-        name_words = _words(a.name)
-        other = _words(a.generic_name) + _words(a.id) + [w for k in a.keywords for w in _words(k)]
+        name = a._name_fold
+        name_words = a._name_words
+        all_words = name_words + a._other_words
         if not all(
-            any(w.startswith(t) for w in name_words + other) or t in name for t in terms
+            any(w.startswith(t) for w in all_words) or t in name for t in terms
         ):
             continue
-        q = " ".join(terms)
         if name.startswith(q):
             rank = 0
         elif all(any(w.startswith(t) for w in name_words) for t in terms):
@@ -176,8 +216,12 @@ def search(apps: Sequence[DesktopApp], query: str) -> list[DesktopApp]:
         else:
             rank = 2
         ranked.append((rank, idx, a))
-    ranked.sort(key=lambda r: (r[0], _fold(r[2].name), r[1]))
+    ranked.sort(key=lambda r: (r[0], r[2]._name_fold, r[1]))
     return [a for _, _, a in ranked]
+
+
+def index_by_id(apps: Sequence[DesktopApp]) -> dict[str, DesktopApp]:
+    return {a.id: a for a in apps}
 
 
 def display_name(apps: Sequence[DesktopApp], app_id: str) -> str:

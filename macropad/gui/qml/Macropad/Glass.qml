@@ -7,27 +7,41 @@ Item {
     id: root
     property real radius: 14
     property bool shadow: true
-    property bool live: visible
+    property bool live: false
 
     function sync() {
-        if (!Theme.backdrop || !visible || width <= 0)
+        if (!Theme.backdrop || !visible || width <= 0 || height <= 0)
             return
-        const p = root.mapToItem(Theme.backdrop, 0, 0)
-        src.sourceRect = Qt.rect(p.x, p.y, width, height)
+        const p0 = root.mapToItem(Theme.backdrop, 0, 0)
+        const p1 = root.mapToItem(Theme.backdrop, width, height)
+        src.sourceRect = Qt.rect(p0.x, p0.y, Math.max(1, p1.x - p0.x), Math.max(1, p1.y - p0.y))
+        src.scheduleUpdate()
     }
-    onXChanged: sync()
-    onYChanged: sync()
-    onWidthChanged: sync()
-    onHeightChanged: sync()
-    onVisibleChanged: sync()
-    Timer { interval: 16; repeat: true; running: root.live; onTriggered: root.sync() }
+    onXChanged: Qt.callLater(sync)
+    onYChanged: Qt.callLater(sync)
+    onWidthChanged: Qt.callLater(sync)
+    onHeightChanged: Qt.callLater(sync)
+    onVisibleChanged: if (visible) Qt.callLater(sync)
+    Connections {
+        target: Theme.backdrop
+        enabled: root.visible
+        function onWidthChanged() { Qt.callLater(root.sync) }
+        function onHeightChanged() { Qt.callLater(root.sync) }
+    }
+    Connections {
+        target: Theme
+        enabled: root.visible
+        function onDarkChanged() { Qt.callLater(root.sync) }
+        function onAccentChanged() { Qt.callLater(root.sync) }
+        function onGlassRevChanged() { Qt.callLater(root.sync) }
+    }
 
     Rectangle {      // popover shadow (0 18px 50px)
         visible: root.shadow
         anchors.fill: parent
         radius: root.radius
         color: Theme.surface2
-        layer.enabled: root.shadow
+        layer.enabled: root.shadow && root.visible
         layer.effect: MultiEffect {
             shadowEnabled: true
             shadowColor: Qt.rgba(0, 0, 0, Theme.popShadow)
@@ -40,14 +54,14 @@ Item {
         id: src
         visible: false
         anchors.fill: parent
-        sourceItem: Theme.backdrop
+        sourceItem: root.visible ? Theme.backdrop : null
         live: root.live
         recursive: false
     }
     Item {
         id: blurred
         anchors.fill: parent
-        layer.enabled: true
+        layer.enabled: root.visible
         layer.effect: MultiEffect {
             maskEnabled: true
             maskSource: mask
@@ -69,7 +83,7 @@ Item {
         id: mask
         anchors.fill: parent
         visible: false
-        layer.enabled: true
+        layer.enabled: root.visible
         Rectangle { anchors.fill: parent; radius: root.radius; color: "black" }
     }
     Rectangle {

@@ -31,7 +31,7 @@ jobs:
       # git first: without it checkout downloads a tarball and the commit
       # count used for the RPM release number is unavailable.
       - name: Install git
-        run: dnf install -y git
+        run: dnf install -y --setopt=install_weak_deps=False git
 
       - uses: actions/checkout@v4
         with:
@@ -39,7 +39,7 @@ jobs:
 
       - name: Install build dependencies
         run: |
-          dnf install -y rpm-build rpmdevtools rpmlint python3 python3-pyside6 \
+          dnf install -y --setopt=install_weak_deps=False rpm-build rpmdevtools rpmlint python3 python3-pyside6 \
             python3-evdev desktop-file-utils appstream systemd-rpm-macros \
             tar gnupg2
 
@@ -91,7 +91,7 @@ jobs:
           git archive --format=tar.gz --prefix="macropad-${VERSION}/" \
             -o ~/rpmbuild/SOURCES/macropad-${VERSION}.tar.gz HEAD
           rpmbuild -ba --define "release_suffix .$BUILD" build-aux/macropad.spec
-          rpmlint build-aux/macropad.spec ~/rpmbuild/RPMS/noarch/macropad-*.rpm || true
+          rpmlint build-aux/macropad.spec ~/rpmbuild/RPMS/noarch/macropad-*.rpm
           mkdir -p out
           cp ~/rpmbuild/RPMS/noarch/macropad-*.rpm ~/rpmbuild/SRPMS/macropad-*.src.rpm out/
           echo "evr=$(rpm -qp --qf '%{VERSION}-%{RELEASE}' ~/rpmbuild/RPMS/noarch/macropad-*.noarch.rpm)" >> "$GITHUB_OUTPUT"
@@ -131,7 +131,7 @@ jobs:
         env:
           RPM_SIGNING_KEY: ${{ secrets.RPM_SIGNING_KEY }}
         run: |
-          dnf install -y rpm-sign createrepo_c python3-rpm gnupg2
+          dnf install -y --setopt=install_weak_deps=False rpm-sign createrepo_c python3-rpm gnupg2
           printf '%s\n' "$RPM_SIGNING_KEY" | gpg --batch --quiet --import
           FPR=$(gpg --batch --with-colons --list-secret-keys | awk -F: '/^fpr/ {print $10; exit}')
           gpg --batch --armor --export-options export-minimal --export "$FPR" > "$RUNNER_TEMP/key.asc"
@@ -190,6 +190,11 @@ jobs:
         run: |
           /usr/bin/python3 -sP -c 'import sys; sys.path.insert(0, "/usr/share/macropad"); import macropad.config, macropad.keys, macropad.board, macropad.daemon'
           head -n1 /usr/bin/macropad-settings | grep -qx '#!/usr/bin/python3 -sP'
+          test -x /usr/libexec/macropad-daemon
+          head -n1 /usr/libexec/macropad-daemon | grep -qx '#!/usr/bin/python3 -sP'
+          if command -v systemd-analyze >/dev/null; then
+            systemd-analyze verify /usr/lib/systemd/user/macropad.service
+          fi
           # The installed settings app opens headless with no QML warnings.
           export XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d)
           QT_QPA_PLATFORM=offscreen macropad-settings --selftest

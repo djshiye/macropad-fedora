@@ -3,17 +3,20 @@ and the appearance helpers. Skipped when PySide6 is not installed."""
 import json
 import os
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 from macropad import board
 from macropad import config as C
 
 try:
-    from PySide6.QtCore import QCoreApplication, QObject, Signal
-    from macropad.gui import appearance, backend, ipc
+    from PySide6.QtCore import QCoreApplication, QObject, QUrl, Signal
+    from macropad.gui import app as gui_app, appearance, backend, ipc
     HAVE_QT = True
 except ImportError:      # system python without PySide6
     HAVE_QT = False
@@ -297,6 +300,177 @@ class ControllerTests(unittest.TestCase):
         self.assertTrue(spin(lambda: self.c.hardware.get("state") == "unreachable"))
         self.assertEqual(self.c.hardware["message"], "Pad not found")
 
+    def test_live_editor_current_and_step_action(self):
+        rebuilt = []
+        self.c.editorChanged.connect(lambda: rebuilt.append(1))
+        self.c.selectControl("k4")
+        rebuilt.clear()
+        self.c.setField("value", "org.mozilla.firefox")
+        self.assertEqual(rebuilt, [])
+        self.assertEqual(self.c.editor["action"]["value"], "org.mozilla.firefox")
+        self.assertEqual(self.c.currentAction(self.c.revision)["value"], "org.mozilla.firefox")
+        self.assertTrue(self.c.validateShortcut("ctrl+c")["ok"])
+        self.assertTrue(self.c.validateShortcut("ctrl+c", self.c.revision)["ok"])
+
+        self.c.addStep("wait")
+        rebuilt.clear()
+        self.c.setStepField(1, "value", 1200)
+        self.assertEqual(rebuilt, [])
+        self.assertEqual(self.c.editor["steps"][1]["action"]["value"], 1200)
+        self.assertEqual(self.c.stepAction(1, self.c.revision)["value"], 1200)
+        self.assertEqual(self.c.stepAction(99, self.c.revision), {})
+
+    def test_delete_layer_cleans_all_bindings_and_steps(self):
+        self.c.addLayer("Extra")
+        extra_id = self.c.cfg["layers"][2]["id"]
+        self.c.selectLayer(0)
+        self.c.selectControl("k2")
+        self.c.setType("layer")
+        self.c.setField("value", extra_id)
+        self.c.selectControl("k3")
+        self.c.addStep("layer")
+        self.c.setStepField(1, "value", extra_id)
+        self.c.selectControl("k1")
+        self.c.selectLayer(2)
+        self.c.deleteLayer()
+        self.assertEqual(self.c.cfg["layers"][0]["bindings"]["k2"]["value"], "next")
+        self.assertEqual(self.c.cfg["layers"][0]["bindings"]["k3"]["steps"][1]["value"], "next")
+
+    def test_make_active_flushes_pending_save(self):
+        self.c.addLayer("Temp")
+        self.c.makeActive()
+        self.assertEqual(len(self.saved), 1)
+        cmds = [m["cmd"] for m in self.link.sent]
+        self.assertEqual(cmds[-2:], ["reload", "set_layer"])
+
+    def test_layer_pinned_before_initial_status_and_invalid_layer_ignored(self):
+        self.c.selectLayer(1)
+        self.link.event.emit({"event": "status", "daemon": True, "connected": True, "layer": 0})
+        self.assertEqual(self.c.layerIndex, 1)
+        self.assertEqual(self.c.activeLayer, 0)
+        # Out-of-range, negative, and boolean layers must not crash or corrupt state.
+        self.link.event.emit({"event": "status", "daemon": True, "connected": True, "layer": 99})
+        self.link.event.emit({"event": "status", "daemon": True, "connected": True, "layer": -1})
+        self.link.event.emit({"event": "status", "daemon": True, "connected": True, "layer": True})
+        self.assertEqual(self.c.activeLayer, 0)
+
+        layer_sigs, status_sigs = [], []
+        self.c.layersChanged.connect(lambda: layer_sigs.append(1))
+        self.c.statusChanged.connect(lambda: status_sigs.append(1))
+        self.link.event.emit({"event": "status", "daemon": False})
+        self.assertEqual((len(layer_sigs), len(status_sigs)), (1, 1))
+        # Repeated offline events do not re-emit when nothing changed.
+        self.link.event.emit({"event": "status", "daemon": False})
+        self.assertEqual((len(layer_sigs), len(status_sigs)), (1, 1))
+
+    def test_unknown_inherited_action_type_does_not_crash_rebuild(self):
+        self.c.cfg["layers"][0]["bindings"]["k6"] = {"type": "future_type", "value": "x"}
+        self.c.selectLayer(1)
+        self.c.selectControl("k6")
+        self.assertTrue(self.c.editor["inherit"]["show"])
+        self.assertIn("future_type", self.c.editor["inherit"]["subtitle"])
+
+    def test_relearn_and_identify_mutual_exclusion_and_skip_error(self):
+        self.c.relearn()
+        self.c.startIdentify()
+        self.assertIn({"cmd": "cancel_learn"}, self.link.sent)
+        self.link.answer("learn", {"error": "cancelled"})  # relearn's cancelled reply ignored cleanly
+        self.assertNotIn("No key detected", self.toasts)
+        # relearn cannot start while wizard is active
+        pending_before = len(self.link.pending)
+        self.c.relearn()
+        self.assertEqual(len(self.link.pending), pending_before)
+
+        # skipIdentify handles cancel_learn failure (r is None) without advancing
+        self.link.replies.pop("cancel_learn", None)
+        self.c.skipIdentify()
+        self.link.answer("cancel_learn", None)
+        self.assertEqual(self.c.identify["step"], 0)
+        self.assertIn("isn't responding", self.c.identify["note"])
+
+    def test_board_concurrency_serialized_and_load_error_not_overwritten(self):
+        active_now = [0]
+        max_active = [0]
+
+        class SlowBoard(FakeBoard):
+            def __enter__(self):
+                active_now[0] += 1
+                max_active[0] = max(max_active[0], active_now[0])
+                time.sleep(0.03)
+                return self
+
+            def __exit__(self, *a):
+                active_now[0] -= 1
+
+        saved_err = []
+        c = backend.Controller(
+            self.link,
+            load=lambda: (_ for _ in ()).throw(ValueError("bad json")),
+            save=lambda cfg: saved_err.append(cfg),
+            app_dirs=[],
+            board_factory=SlowBoard,
+        )
+        try:
+            c.cfg["controls"][0]["signature"] = "KP1"
+            c.hardwareOpen = True
+            self.assertTrue(spin(lambda: c.hardware.get("state") == "ok"))
+            # Should NOT schedule save for board_index when _load_error was set.
+            spin(ms=450)
+            self.assertEqual(saved_err, [])
+            # Concurrent write + probe must serialize (never overlap in SlowBoard).
+            c.setField("value", "ctrl+shift+y")
+            c.boardWrite(False)
+            c.selectControl("k2")
+            self.assertTrue(spin(lambda: not c._writing and c.hardware.get("state") == "ok"))
+            self.assertEqual(max_active[0], 1)
+        finally:
+            c.deleteLater()
+            spin(ms=10)
+
+    def test_local_path_and_save_error_and_apps_cache(self):
+        self.assertEqual(self.c.localPath(QUrl("")), "")
+        self.assertEqual(self.c.localPath(QUrl("https://example.com")), "https://example.com")
+        self.assertEqual(self.c.localPath(QUrl.fromLocalFile("/tmp/a b")), "/tmp/a b")
+        self.assertEqual(self.c.localPath("/tmp/plain"), "/tmp/plain")
+
+        def fail_save(_cfg):
+            raise OSError(13, "Permission denied")
+
+        self.c._save_fn = fail_save
+        sent_before = len(self.link.sent)
+        self.c.save_now()
+        self.assertTrue(any("Couldn’t save" in t for t in self.toasts))
+        self.assertEqual(len(self.link.sent), sent_before)
+
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "demo.desktop"), "w") as f:
+                f.write("[Desktop Entry]\nType=Application\nName=DemoApp\nIcon=/nonexistent/icon.png\n")
+            c = backend.Controller(self.link, load=C.default_config, save=lambda _c: None,
+                                   app_dirs=[d], board_factory=FakeBoard)
+            try:
+                res = c.searchApps("demo")
+                self.assertEqual(res, [{"id": "demo", "name": "DemoApp", "icon": ""}])
+                self.assertEqual(c.appName("demo"), "DemoApp")
+                self.assertEqual(c.appIcon("demo"), "")
+                self.assertFalse(c.hasIcon("/nonexistent/icon.png"))
+                self.assertIn("/nonexistent/icon.png", c._icon_cache)
+            finally:
+                c.deleteLater()
+                spin(ms=10)
+
+    def test_start_service_error_cleans_up_qprocess(self):
+        with mock.patch.object(backend, "QProcess") as MockProc:
+            proc = mock.MagicMock()
+            MockProc.return_value = proc
+            self.c.startService()
+            self.c.startService()  # second click ignored while active
+            MockProc.assert_called_once()
+            err_cb = proc.errorOccurred.connect.call_args[0][0]
+            err_cb(0)
+            proc.deleteLater.assert_called_once()
+            self.assertIsNone(self.c._service_proc)
+            self.assertTrue(any("systemctl is missing" in t for t in self.toasts))
+
 
 class FakeDaemon:
     """A minimal daemon socket: status/subscribe answer a status line, learn never answers."""
@@ -356,7 +530,27 @@ class DaemonLinkTests(unittest.TestCase):
     def test_line_buffer(self):
         lb = ipc.LineBuffer()
         self.assertEqual(lb.feed(b'{"a": 1}\n{"b"'), [{"a": 1}])
-        self.assertEqual(lb.feed(b': 2}\nnot json\n[1]\n'), [{"b": 2}])
+        self.assertEqual(lb.feed(b': 2}\nnot json\n[1]\n\xff\xfe\n'), [{"b": 2}])
+
+    def test_lost_dedup_and_offline_suppression(self):
+        events = []
+        link = ipc.DaemonLink(self.path)
+        link._retry.setInterval(40)
+        link.event.connect(events.append)
+        link.start()
+        spin(ms=150)
+        # Only one initial offline event, not repeated on every retry tick.
+        self.assertEqual(events, [{"event": "status", "daemon": False}])
+        d = FakeDaemon(self.path)
+        try:
+            link.reconnect_now()
+            self.assertTrue(spin(lambda: events[-1].get("daemon") is True))
+        finally:
+            d.close()
+        self.assertTrue(spin(lambda: events[-1].get("daemon") is False))
+        count_at_drop = len(events)
+        spin(ms=120)
+        self.assertEqual(len(events), count_at_drop)
 
     def test_subscribe_reconnect_and_requests(self):
         events = []
@@ -413,26 +607,91 @@ class AppearanceTests(unittest.TestCase):
         self.assertIsNone(appearance.is_dark(None))
         self.assertEqual(appearance.unquote("'prefer-dark'\n"), "prefer-dark")
 
-    def test_liquid_glass_tokens(self):
+    def test_liquid_glass_tokens_and_revision_and_watch(self):
         app = QCoreApplication.instance() or QCoreApplication([])
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory() as base:
+            d = os.path.join(base, "liquid-glass")
             lg = appearance.LiquidGlass(d)
             self.assertFalse(lg.active)
+            self.assertEqual(lg.revision, 0)
             self.assertEqual(lg.color(True, "surface", "#123456"), "#123456")
+            lg.watch()
+            self.assertIn(base, lg._watcher.directories())
+            os.makedirs(d)
             with open(os.path.join(d, "tokens-dark.json"), "w") as f:
                 json.dump({"version": 1, "card": "#11223380", "fg": "#eeeeee", "radius": 18, "accent": "bad"}, f)
             lg.reload()
             self.assertTrue(lg.active)
+            self.assertEqual(lg.revision, 1)
+            self.assertNotIn(base, lg._watcher.directories())
+            self.assertIn(d, lg._watcher.directories())
             self.assertEqual(lg.color(True, "surface", "#000000"), "#80112233")     # #RRGGBBAA -> #AARRGGBB
             self.assertEqual(lg.color(True, "text", "#000000"), "#eeeeee")
             self.assertEqual(lg.color(True, "accent", "#3584e4"), "#3584e4")        # malformed token ignored
             self.assertEqual(lg.color(False, "surface", "#ffffff"), "#ffffff")      # no light tokens
             self.assertEqual(lg.number(True, "radius", 20), 18)
+            # Updating tokens while already active increments revision.
+            with open(os.path.join(d, "tokens-dark.json"), "w") as f:
+                json.dump({"version": 1, "card": "#223344", "radius": True}, f)
+            lg.reload()
+            self.assertEqual(lg.revision, 2)
+            self.assertEqual(lg.number(True, "radius", 20), 20)                     # bool rejected
             with open(os.path.join(d, "tokens-light.json"), "w") as f:
                 json.dump({"version": 2, "card": "#ffffff"}, f)                     # unknown version
             lg.reload()
+            self.assertEqual(lg.revision, 2)
             self.assertEqual(lg.color(False, "surface", "#fafafa"), "#fafafa")
         del app
+
+    def test_appearance_override_and_monitor_diff(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+        with mock.patch.object(appearance, "gsettings_list", return_value={
+            "color-scheme": "prefer-dark", "accent-color": "teal", "enable-animations": "true",
+            "icon-theme": "Adwaita",
+        }), mock.patch.object(appearance, "gsettings_get", return_value="close,minimize:"):
+            ap = appearance.Appearance(theme_override="light")
+            self.assertFalse(ap.dark)
+            self.assertEqual(ap.accent, "#2190a4")
+            self.assertEqual(ap.buttonsLeft, ["close", "minimize"])
+            changes = []
+            ap.changed.connect(lambda: changes.append(1))
+            # Unrelated key or overridden color-scheme does not emit changed.
+            ap._handle_monitor_lines(appearance.INTERFACE, ["clock-show-seconds: true", "color-scheme: 'prefer-dark'"])
+            self.assertEqual(changes, [])
+            self.assertFalse(ap.dark)
+            # Relevant key emits once and updates property.
+            ap._handle_monitor_lines(appearance.INTERFACE, ["accent-color: 'purple'"])
+            self.assertEqual(changes, [1])
+            self.assertEqual(ap.accent, "#9141ac")
+            # Same value again does not emit.
+            ap._handle_monitor_lines(appearance.INTERFACE, ["accent-color: 'purple'"])
+            self.assertEqual(changes, [1])
+        del app
+
+
+@unittest.skipUnless(HAVE_QT, "PySide6 not installed")
+class AppTests(unittest.TestCase):
+    def test_parse_args_and_digest(self):
+        a = gui_app.parse_args(["--layer", "1", "--select", "k3", "--selftest"])
+        self.assertEqual(a.layer, 1)
+        self.assertEqual(a.select, "k3")
+        self.assertTrue(a.selftest)
+        self.assertEqual(len(gui_app.qml_digest()), 12)
+
+    def test_missing_icon_fallback_is_transparent(self):
+        code = (
+            "from PySide6.QtCore import QSize\n"
+            "from PySide6.QtGui import QGuiApplication\n"
+            "from macropad.gui.app import make_icon_provider\n"
+            "app = QGuiApplication([])\n"
+            "p = make_icon_provider()\n"
+            "sz = QSize()\n"
+            "pm = p.requestPixmap('/nonexistent/missing-icon.png', sz, QSize(16, 16))\n"
+            "assert pm.toImage().pixelColor(0, 0).alpha() == 0\n"
+        )
+        env = {**os.environ, "QT_QPA_PLATFORM": "offscreen"}
+        r = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
 
 
 if __name__ == "__main__":

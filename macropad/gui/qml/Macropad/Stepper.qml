@@ -11,6 +11,7 @@ RowLayout {
     property string suffix: "ms"
     signal edited(int value)
     spacing: 6
+    onValueChanged: input.text = String(value)
     function commit(v) {
         v = Math.max(from, Math.min(to, Math.round(v)))
         if (v !== value) { value = v; edited(v) }
@@ -25,6 +26,8 @@ RowLayout {
         validator: IntValidator { bottom: root.from; top: root.to }
         inputMethodHints: Qt.ImhDigitsOnly
         onEditingFinished: root.commit(parseInt(text) || 0)
+        onActiveFocusChanged: if (!activeFocus) root.commit(parseInt(text) || 0)
+        Component.onDestruction: if (activeFocus) root.commit(parseInt(text) || 0)
         Keys.onUpPressed: root.commit(root.value + root.step)
         Keys.onDownPressed: root.commit(root.value - root.step)
     }

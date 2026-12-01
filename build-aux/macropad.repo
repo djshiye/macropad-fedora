@@ -1,4 +1,6 @@
-# Installed and kept up to date by the macropad package.
+# Repository definition for initial `dnf config-manager addrepo`.
+# The RPM package updates gpgkey in its installed copy to use the packaged
+# /etc/pki/rpm-gpg/RPM-GPG-KEY-djshiye-macropad key file.
 [macropad]
 name=Macropad
 baseurl=https://djshiye.github.io/macropad-fedora/rpm/

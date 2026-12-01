@@ -2,12 +2,13 @@
 import copy
 import json
 import os
+import tempfile
 import uuid
 from pathlib import Path
 
-CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "macropad"
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME") or (Path.home() / ".config")) / "macropad"
 CONFIG_PATH = CONFIG_DIR / "config.json"
-SOCKET_PATH = Path(os.environ.get("XDG_RUNTIME_DIR", f"/run/user/{os.getuid()}")) / "macropad.sock"
+SOCKET_PATH = Path(os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}") / "macropad.sock"
 
 TERMINALS = [
     ("ptyxis", "Ptyxis (GNOME default)"),
@@ -122,18 +123,53 @@ def _migrate_layer_ref(action, index_to_id):
             _migrate_layer_ref(step, index_to_id)
 
 
+def _validate_bindings(bindings, layer_idx):
+    if not isinstance(bindings, dict):
+        raise ValueError(f"layers[{layer_idx}].bindings must be a JSON object")
+    for cid, action in bindings.items():
+        if not isinstance(action, dict):
+            raise ValueError(f"layers[{layer_idx}].bindings[{cid!r}] must be a JSON object")
+        if action.get("type") == "sequence":
+            steps = action.get("steps", [])
+            if not isinstance(steps, list):
+                raise ValueError(f"layers[{layer_idx}].bindings[{cid!r}].steps must be a JSON array")
+            for j, step in enumerate(steps):
+                if not isinstance(step, dict):
+                    raise ValueError(f"layers[{layer_idx}].bindings[{cid!r}].steps[{j}] must be a JSON object")
+
+
 def normalize(cfg):
     if not isinstance(cfg, dict):
         raise ValueError("config root must be a JSON object")
     base = default_config()
     for k, v in base.items():
         cfg.setdefault(k, v)
-    if not isinstance(cfg["layers"], list) or not cfg["layers"]:
-        cfg["layers"] = base["layers"][:1]
+    if not isinstance(cfg.get("device_glob"), str) or not cfg["device_glob"].strip():
+        raise ValueError("device_glob must be a non-empty string")
+    controls = cfg.get("controls")
+    if not isinstance(controls, list) or not controls:
+        raise ValueError("controls must be a non-empty JSON array")
+    for i, ctrl in enumerate(controls):
+        if not isinstance(ctrl, dict):
+            raise ValueError(f"controls[{i}] must be a JSON object")
+        if not isinstance(ctrl.get("id"), str) or not ctrl["id"]:
+            raise ValueError(f"controls[{i}].id must be a non-empty string")
+        if not isinstance(ctrl.get("signature"), str) or not ctrl["signature"]:
+            raise ValueError(f"controls[{i}].signature must be a non-empty string")
+        ctrl.setdefault("label", ctrl["id"])
+        if not isinstance(ctrl["label"], str):
+            raise ValueError(f"controls[{i}].label must be a string")
+    if not isinstance(cfg.get("layers"), list) or not cfg["layers"]:
+        raise ValueError("layers must be a non-empty JSON array")
     seen_ids = set()
     for i, layer in enumerate(cfg["layers"]):
+        if not isinstance(layer, dict):
+            raise ValueError(f"layers[{i}] must be a JSON object")
         layer.setdefault("name", "Layer")
+        if not isinstance(layer["name"], str):
+            raise ValueError(f"layers[{i}].name must be a string")
         layer.setdefault("bindings", {})
+        _validate_bindings(layer["bindings"], i)
         lid = layer.get("id")
         if not isinstance(lid, str) or not lid or lid in seen_ids:
             lid = "base" if (i == 0 and "base" not in seen_ids) else new_layer_id(seen_ids)
@@ -163,7 +199,7 @@ def find_layer_index(cfg, ref):
 
 def load():
     try:
-        with open(CONFIG_PATH) as f:
+        with open(CONFIG_PATH, encoding="utf-8") as f:
             return normalize(json.load(f))
     except FileNotFoundError:
         cfg = default_config()
@@ -172,12 +208,27 @@ def load():
 
 
 def save(cfg):
-    CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = CONFIG_PATH.with_suffix(".json.tmp")
-    with open(tmp, "w") as f:
-        json.dump(cfg, f, indent=2, ensure_ascii=False)
-        f.write("\n")
-    os.replace(tmp, CONFIG_PATH)
+    parent = CONFIG_PATH.parent
+    parent.mkdir(parents=True, exist_ok=True)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", prefix=".config.", suffix=".tmp",
+            dir=str(parent), delete=False,
+        ) as f:
+            tmp = Path(f.name)
+            json.dump(cfg, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, CONFIG_PATH)
+    except BaseException:
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
+        raise
 
 
 def resolve(cfg, control_id, layer_index):
@@ -185,9 +236,9 @@ def resolve(cfg, control_id, layer_index):
     layers = cfg["layers"]
     layer_index = max(0, min(layer_index, len(layers) - 1))
     action = layers[layer_index]["bindings"].get(control_id)
-    if (action is None or action.get("type") == "inherit") and layer_index != 0:
+    if (not isinstance(action, dict) or action.get("type") == "inherit") and layer_index != 0:
         action = layers[0]["bindings"].get(control_id)
-    if action is None or action.get("type") == "inherit":
+    if not isinstance(action, dict) or action.get("type") == "inherit":
         return {"type": "none"}
     return action
 

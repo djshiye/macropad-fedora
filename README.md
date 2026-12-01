@@ -49,12 +49,13 @@ factory table. Protocol: https://github.com/parsaj-dev/sdcx-keypad (docs/PROTOCO
 - `~/.config/macropad/config.json` — config (edited by the app; hand edits are picked up within 2 s)
 - `macropad/daemon.py` — grabber/remapper, installed as `/usr/libexec/macropad-daemon` and run by the
   per-user service `macropad.service` (`systemctl --user status macropad`, `journalctl --user -u macropad -f`)
-- `macropad/gui/` — settings app (`macropad-settings`), PySide6 + Qt Quick: `app.py` starts it, `backend.py`
-  is what the QML talks to, `model.py` holds the editing rules, `ipc.py` talks to the daemon over
-  `$XDG_RUNTIME_DIR/macropad.sock`, `desktop_apps.py` lists installed apps, `qml/` is the interface
-  (`qml/Macropad/Theme.qml` holds the design tokens, shared with the look of audius)
-- `build-aux/` — RPM spec, user service, udev rule (gives the logged-in user access to the pad), desktop file, icon,
-  the `.repo` file, and the scripts CI uses to publish (`dnf-repo.py`) and test (`verify-install.sh`) the repository
+- `macropad/gui/` — settings app (`macropad-settings`), PySide6 + Qt Quick: `app.py` starts it, `appearance.py`
+  tracks GNOME style/accent/Liquid Glass tokens, `backend.py` is what the QML talks to, `model.py` holds the
+  editing rules, `ipc.py` talks to the daemon over `$XDG_RUNTIME_DIR/macropad.sock`, `desktop_apps.py` lists
+  installed apps, `qml/` is the interface (`qml/Macropad/Theme.qml` holds the design tokens, shared with the look of audius)
+- `build-aux/` — RPM spec, user service, preset (`80-macropad.preset`), udev rule (gives the logged-in user access to
+  the pad), desktop file, AppStream metainfo (`io.github.djshiye.Macropad.metainfo.xml`), icon, the `.repo` file, and
+  the scripts CI uses to publish (`dnf-repo.py`) and test (`verify-install.sh`) the repository
 
 ## Install
 Every push to `main` builds one signed RPM in GitHub Actions and publishes it as a signed DNF
@@ -82,12 +83,14 @@ Working on the settings app without the pad:
 ```sh
 python3 -m unittest discover -s tests -t .              # backend and logic tests
 QT_QPA_PLATFORM=offscreen ./macropad-settings --selftest # opens every screen headless; fails on any QML warning
-python3 tools/mock_daemon.py &                           # a stand-in for the daemon's socket
+systemctl --user stop macropad                           # avoid mock_daemon replacing the live daemon's socket
+python3 tools/mock_daemon.py &                           # a stand-in for the daemon's socket (or use XDG_RUNTIME_DIR=/tmp/mp)
 tools/screenshots.sh                                     # dark and light screenshots into docs/screenshots/
 ```
 
 ## Notes
 - Terminal commands run in an interactive shell (`$SHELL -ic`) so `~/.bashrc` PATH entries apply.
-  The terminal binary is the `terminal` key in config.json (default `ptyxis`, which takes `--new-window -d DIR -- CMD`).
+  The terminal binary is the `terminal` key in config.json (default `ptyxis`, which runs `-d DIR -- CMD`,
+  or `-d DIR --new-window` with no command; also supports `gnome-terminal`, `kgx`, `konsole`, `kitty`, `alacritty`, `foot`, and `wezterm`).
 - In a chain, typing steps go to whatever window has focus; add a Wait after opening a window before typing into it.
 - Output is serialized: a long `sleep:` in one sequence delays other keys until it finishes.

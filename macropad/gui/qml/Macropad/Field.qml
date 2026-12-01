@@ -38,9 +38,11 @@ T.TextField {
     // placeholder
     Text {
         x: root.leftPadding
+        width: Math.max(0, root.width - root.leftPadding - root.rightPadding)
         anchors.verticalCenter: parent.verticalCenter
-        visible: root.text === "" && !root.activeFocus
+        visible: root.text === ""
         text: root.placeholderText
+        elide: Text.ElideRight
         color: root.placeholderTextColor
         font: root.font
     }

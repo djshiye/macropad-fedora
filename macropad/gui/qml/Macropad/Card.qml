@@ -1,5 +1,4 @@
 import QtQuick
-import QtQuick.Effects
 
 // .card: surface, radius 20, padding 18/20/20 and the layered audius card shadow
 // (an inset hairline, a tight 1px shadow and a soft 14px/34px one).
@@ -15,17 +14,17 @@ Item {
 
     implicitHeight: inner.childrenRect.height + padTop + padBottom
 
-    Rectangle {      // soft shadow: the card's own shape, blurred and dropped 14px
-        anchors.fill: parent
-        radius: root.radius
-        color: root.color
-        layer.enabled: true
-        layer.effect: MultiEffect {
-            shadowEnabled: true
-            shadowColor: Qt.rgba(0, 0, 0, Theme.shadowSoft)
-            shadowVerticalOffset: 14
-            shadowBlur: 1.0
-            blurMax: 34
+    Repeater {       // soft layered shadow (avoids re-blurring full-card FBOs on height animations)
+        model: 4
+        delegate: Rectangle {
+            required property int index
+            anchors.fill: parent
+            anchors.margins: -index * 4
+            anchors.topMargin: 8 - index * 3
+            anchors.bottomMargin: -12 - index * 4
+            radius: root.radius + index * 4
+            color: "black"
+            opacity: Theme.shadowSoft * (0.28 - index * 0.06)
         }
     }
     Rectangle {      // tight shadow

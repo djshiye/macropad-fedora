@@ -28,10 +28,12 @@ Item {
                 opacity: 0
                 transform: Translate { id: shift; y: 12 }
                 Component.onCompleted: enter.start()
+                onYChanged: Qt.callLater(toastGlass.sync)
                 ParallelAnimation {
                     id: enter
                     NumberAnimation { target: toast; property: "opacity"; to: 1; duration: Theme.tMed; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeOut }
                     NumberAnimation { target: shift; property: "y"; to: 0; duration: Theme.tMed; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeOut }
+                    onFinished: toastGlass.sync()
                 }
                 SequentialAnimation {
                     running: true
@@ -42,7 +44,7 @@ Item {
                     }
                     ScriptAction { script: if (toast.index >= 0 && toast.index < model.count) model.remove(toast.index) }
                 }
-                Glass { anchors.fill: parent; radius: height / 2 }
+                Glass { id: toastGlass; anchors.fill: parent; radius: height / 2 }
                 Text {
                     id: label
                     anchors.centerIn: parent

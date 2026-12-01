@@ -7,8 +7,9 @@ C.Popup {
     padding: 6
     modal: false
     focus: true
-    closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutside
-    background: Glass { radius: 14 }
+    closePolicy: C.Popup.CloseOnEscape | C.Popup.CloseOnPressOutsideParent
+    background: Glass { id: bg; radius: 14 }
+    onOpened: bg.sync()
     enter: Transition {
         ParallelAnimation {
             NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.tFast; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeOut }

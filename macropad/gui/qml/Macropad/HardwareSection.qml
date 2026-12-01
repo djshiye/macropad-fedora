@@ -12,6 +12,7 @@ ColumnLayout {
     spacing: 0
 
     Disclosure {
+        Layout.fillWidth: true
         text: "Pad hardware"
         meta: "Sends " + (root.editor.signature || "") + (root.isShortcut && root.hw.state === "ok" ? " · can be stored on the pad" : "")
         expanded: backend.hardwareOpen
@@ -57,7 +58,9 @@ ColumnLayout {
         }
         SettingRow {
             id: store
-            readonly property var st: backend.storeState(backend.revision)
+            readonly property var st: (backend.hardwareOpen && root.hw.state === "ok" && root.isShortcut)
+                ? backend.storeState(backend.revision)
+                : ({ title: "", subtitle: "", ok: false })
             Layout.fillWidth: true
             visible: root.hw.state === "ok" && root.isShortcut
             title: st.title

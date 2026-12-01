@@ -124,7 +124,7 @@ T.AbstractButton {
             horizontalAlignment: Text.AlignHCenter
             text: root.item.summary || ""
             elide: Text.ElideRight
-            font.pixelSize: Theme.fsCaption
+            font.pixelSize: Math.max(9, Math.round(Theme.fsCaption * root.k))
             font.weight: Font.DemiBold
             color: root.selected ? Theme.accentText : Theme.text2
         }

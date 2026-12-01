@@ -66,19 +66,21 @@ def encode(combo):
     codes = keys.parse_combo(toks[0])
     mods = [c for c in codes if c in keys.MODIFIERS]
     rest = [c for c in codes if c not in keys.MODIFIERS]
-    mask = sum(1 << _MOD_BITS.index(m) for m in mods)
+    mask = 0
+    for m in mods:
+        mask |= 1 << _MOD_BITS.index(m)
     if len(rest) > 1:
         raise BoardError("only one non-modifier key per combination")
     if not rest:
-        if len(mods) != 1:
+        if not mods:
             raise BoardError("empty combination")
-        rest, mask = mods, 0
+        if len(set(mods)) == 1:
+            return bytes([TYPE_KEYBOARD, 0, 0xE0 + _MOD_BITS.index(mods[0]), 0])
+        return bytes([TYPE_KEYBOARD, mask, 0, 0])
     key = rest[0]
     if key in _EVDEV_TO_CONSUMER and not mask:
         usage = _EVDEV_TO_CONSUMER[key]
         return bytes([TYPE_CONSUMER, usage & 0xFF, usage >> 8, 0])
-    if key in _MOD_BITS:
-        return bytes([TYPE_KEYBOARD, mask, 0xE0 + _MOD_BITS.index(key), 0])
     if key not in _EVDEV_TO_HID:
         raise BoardError(f"the board can't send {keys.name_of(key)}")
     return bytes([TYPE_KEYBOARD, mask, _EVDEV_TO_HID[key], 0])
@@ -89,10 +91,22 @@ def decode(entry):
     t, a, b, _ = entry
     if t == TYPE_KEYBOARD:
         mods = {m for i, m in enumerate(_MOD_BITS) if a & (1 << i)}
-        code = _MOD_BITS[b - 0xE0] if 0xE0 <= b <= 0xE7 else _HID_TO_EVDEV[b]
-        if not code:
-            return f"HID usage 0x{b:02x}", None
         short = {e.KEY_LEFTCTRL: "ctrl", e.KEY_LEFTSHIFT: "shift", e.KEY_LEFTALT: "alt", e.KEY_LEFTMETA: "super"}
+        if b == 0:
+            if not mods:
+                return "HID usage 0x00", None
+            parts = [short.get(m, keys.name_of(m).lower()) for m in _MOD_BITS if m in mods]
+            if len(mods) == 1:
+                only = next(iter(mods))
+                return "+".join(parts), keys.name_of(only)
+            return "+".join(parts), None
+        if 0xE0 <= b <= 0xE7:
+            code = _MOD_BITS[b - 0xE0]
+            mods.discard(code)
+        else:
+            code = _HID_TO_EVDEV[b]
+            if not code:
+                return f"HID usage 0x{b:02x}", None
         parts = [short.get(m, keys.name_of(m).lower()) for m in _MOD_BITS if m in mods]
         return "+".join(parts + [keys.name_of(code).lower()]), keys.signature(mods, code)
     if t == TYPE_CONSUMER:
@@ -106,7 +120,10 @@ def decode(entry):
 
 
 def find_config_node():
-    for node in sorted(Path("/sys/class/hidraw").iterdir()):
+    root = Path("/sys/class/hidraw")
+    if not root.exists():
+        return None
+    for node in sorted(root.iterdir()):
         try:
             uevent = (node / "device" / "uevent").read_text()
             desc = (node / "device" / "report_descriptor").read_bytes()
@@ -119,6 +136,7 @@ def find_config_node():
 
 class Board:
     def __init__(self):
+        self.fd = -1
         path = find_config_node()
         if not path:
             raise BoardError("pad not found")
@@ -126,9 +144,13 @@ class Board:
             self.fd = os.open(path, os.O_RDWR | os.O_NONBLOCK)
         except PermissionError:
             raise BoardError(f"no permission for {path}; check udev rules or reinstall the macropad package") from None
+        except OSError as ex:
+            raise BoardError(f"could not open {path}: {ex}") from None
 
     def close(self):
-        os.close(self.fd)
+        if self.fd >= 0:
+            fd, self.fd = self.fd, -1
+            os.close(fd)
 
     def __enter__(self):
         return self
@@ -136,28 +158,60 @@ class Board:
     def __exit__(self, *a):
         self.close()
 
-    def _send(self, *payload):
-        if payload[0] not in ALLOWED:
-            raise BoardError(f"command {payload[0]} is not allowed")
+    def _drain(self):
         while select.select([self.fd], [], [], 0)[0]:
-            os.read(self.fd, 64)
-        os.write(self.fd, bytes([GROUP, *payload]).ljust(64, b"\0"))
+            try:
+                data = os.read(self.fd, 64)
+            except BlockingIOError:
+                break
+            except OSError as ex:
+                raise BoardError(f"board read failed: {ex}") from None
+            if not data:
+                raise BoardError("board disconnected")
+
+    def _send(self, *payload):
+        if not payload or payload[0] not in ALLOWED:
+            raise BoardError(f"command {payload[0] if payload else None} is not allowed")
+        self._drain()
+        try:
+            os.write(self.fd, bytes([GROUP, *payload]).ljust(64, b"\0"))
+        except OSError as ex:
+            raise BoardError(f"board write failed: {ex}") from None
 
     def _request(self, *payload):
         self._send(*payload)
+        expected = bytes([0xAA, payload[0]])
         end = time.monotonic() + 1.0
-        while time.monotonic() < end:
-            if select.select([self.fd], [], [], 0.2)[0]:
-                data = os.read(self.fd, 64)
-                if data[:2] != b"\xaa\xfa":  # skip unsolicited lighting notifications
-                    return data
+        while True:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                break
+            if select.select([self.fd], [], [], min(0.2, remaining))[0]:
+                try:
+                    data = os.read(self.fd, 64)
+                except BlockingIOError:
+                    continue
+                except OSError as ex:
+                    raise BoardError(f"board read failed: {ex}") from None
+                if not data:
+                    raise BoardError("board disconnected")
+                if data[:2] == b"\xaa\xfa":  # skip unsolicited lighting notifications
+                    continue
+                if len(data) < 8:
+                    raise BoardError(f"short response from board ({len(data)} bytes)")
+                if data[:2] != expected:
+                    continue
+                return data
         raise BoardError("board did not answer")
 
     def _table(self, cmd, head, span, layer=None):
         data, off = bytearray(), 0
         while len(data) < span:
             extra = [0, layer] if layer is not None else []
-            data += self._request(cmd, head, off & 0xFF, off >> 8, *extra)[8:64]
+            chunk = self._request(cmd, head, off & 0xFF, off >> 8, *extra)[8:64]
+            if not chunk:
+                raise BoardError("truncated table response from board")
+            data += chunk
             off += 56
         return data
 
@@ -174,7 +228,7 @@ class Board:
         if index not in BOARD_INDICES or len(entry) != 4:
             raise BoardError("bad key index or entry")
         off = index * 4
-        self._send(CMD_SET_KEY, 7, off & 0xFF, off >> 8, 0, layer, 0, *entry)
+        self._request(CMD_SET_KEY, 7, off & 0xFF, off >> 8, 0, layer, 0, *entry)
         time.sleep(0.05)
         got = self.keymap(layer)[index]
         if got != bytes(entry):

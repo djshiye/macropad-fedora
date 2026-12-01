@@ -40,10 +40,15 @@ ColumnLayout {
                 width: parent.width
                 spacing: 0
                 MouseArea {
+                    id: headerArea
                     Layout.fillWidth: true
                     Layout.preferredHeight: 52
                     cursorShape: Qt.PointingHandCursor
-                    onClicked: { root.openStep = row.open ? -1 : row.index; backend.setOpenStep(root.openStep) }
+                    onClicked: {
+                        headerArea.forceActiveFocus()
+                        root.openStep = row.open ? -1 : row.index
+                        backend.setOpenStep(root.openStep)
+                    }
                     RowLayout {
                         anchors.fill: parent
                         anchors.leftMargin: 12
@@ -101,20 +106,23 @@ ColumnLayout {
                         Rectangle { Layout.fillWidth: true; Layout.preferredHeight: 1; color: Theme.hairline }
                         ActionFields {
                             Layout.fillWidth: true
+                            stepIndex: row.index
                             type: row.modelData.type
-                            action: row.modelData.action
+                            action: backend.stepAction(row.index, 0)
                             layerTargets: root.layerTargets
                             onEdit: (field, value) => backend.setStepField(row.index, field, value)
                         }
                         RowLayout {
+                            id: stepButtons
+                            readonly property bool compact: width < 480
                             Layout.fillWidth: true
                             spacing: 6
-                            Btn { small: true; kind: "plain"; iconName: "play"; text: "Test"; onClicked: backend.testStep(row.index) }
-                            Btn { small: true; kind: "plain"; iconName: "copy"; text: "Duplicate"; onClicked: backend.duplicateStep(row.index) }
+                            Btn { small: true; kind: "plain"; iconName: "play"; text: "Test"; tip: "Test step"; onClicked: backend.testStep(row.index) }
+                            Btn { small: true; kind: "plain"; iconName: "copy"; text: stepButtons.compact ? "" : "Duplicate"; tip: "Duplicate step"; onClicked: backend.duplicateStep(row.index) }
                             Item { Layout.fillWidth: true }
-                            Btn { small: true; kind: "plain"; iconName: "arrowUp"; text: "Move up"; enabled: row.index > 0; onClicked: backend.moveStep(row.index, -1) }
-                            Btn { small: true; kind: "plain"; iconName: "arrowDown"; text: "Move down"; enabled: row.index < root.steps.length - 1; onClicked: backend.moveStep(row.index, 1) }
-                            Btn { small: true; kind: "danger"; iconName: "trash"; text: "Remove"; onClicked: backend.removeStep(row.index) }
+                            Btn { small: true; kind: "plain"; iconName: "arrowUp"; text: stepButtons.compact ? "" : "Move up"; tip: "Move step up"; enabled: row.index > 0; onClicked: backend.moveStep(row.index, -1) }
+                            Btn { small: true; kind: "plain"; iconName: "arrowDown"; text: stepButtons.compact ? "" : "Move down"; tip: "Move step down"; enabled: row.index < root.steps.length - 1; onClicked: backend.moveStep(row.index, 1) }
+                            Btn { small: true; kind: "danger"; iconName: "trash"; text: "Remove"; tip: "Remove step"; onClicked: backend.removeStep(row.index) }
                         }
                     }
                 }

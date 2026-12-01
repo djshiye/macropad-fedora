@@ -12,9 +12,10 @@ QtObject {
     property var glass: null                       // backend LiquidGlass
     property Item backdrop: null                   // window content that glass surfaces blur
     readonly property bool glassy: glass !== null && glass.active
+    readonly property int glassRev: glass !== null ? glass.revision : 0
 
     function pick(role, fallback) {
-        if (!glassy)
+        if (!glassy || glassRev < 0)
             return fallback
         const v = glass.color(dark, role, "")
         return v === "" ? fallback : v
@@ -67,7 +68,7 @@ QtObject {
     readonly property int rXs: 6
     readonly property int rSm: 9
     readonly property int rMd: 13
-    readonly property int rLg: glassy ? glass.number(dark, "radius", 20) : 20
+    readonly property int rLg: glassy && glassRev >= 0 ? glass.number(dark, "radius", 20) : 20
     readonly property int rXl: 26
     readonly property int cardRadius: rLg
     readonly property int gap: 18

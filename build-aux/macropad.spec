@@ -1,12 +1,12 @@
 %global app_id io.github.djshiye.Macropad
-# One package for every Fedora: the code lives in %{_datadir}/%{name} (not in a
+# One package for every Fedora: the code lives in %%{_datadir}/%%{name} (not in a
 # python3.X site-packages) and runs on the system's /usr/bin/python3, so nothing
 # may pin a Python version. Nothing should generate one; this is the safety net.
 %global __requires_exclude ^python\\(abi\\)
 %global __brp_python_bytecompile %{nil}
 
 Name:           macropad
-Version:        1.1.1
+Version:        1.1.2
 # CI appends .<commit count> so every build from main is a newer release.
 Release:        1%{?release_suffix}%{?dist}
 Summary:        Rebind the keys and wheel of the SDINNOVATION 6-key macro pad
@@ -70,11 +70,13 @@ install -Dpm 0644 build-aux/%{app_id}.metainfo.xml %{buildroot}%{_metainfodir}/%
 # The DNF repository definition and its signing key, so the repository keeps itself configured.
 install -Dpm 0644 build-aux/%{name}.repo %{buildroot}%{_sysconfdir}/yum.repos.d/%{name}.repo
 install -Dpm 0644 %{SOURCE1} %{buildroot}%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}
+sed -i 's|^gpgkey=\(.*\)|gpgkey=file://%{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}\n       \1|' \
+    %{buildroot}%{_sysconfdir}/yum.repos.d/%{name}.repo
 
 %check
 desktop-file-validate %{buildroot}%{_datadir}/applications/%{app_id}.desktop
 appstreamcli validate --no-net --explain %{buildroot}%{_metainfodir}/%{app_id}.metainfo.xml
-PYTHONPATH=%{buildroot}%{_datadir}/%{name} /usr/bin/python3 -c "import macropad.config, macropad.keys, macropad.board, macropad.gui.model, macropad.gui.desktop_apps"
+PYTHONPATH=%{buildroot}%{_datadir}/%{name} /usr/bin/python3 -c "import macropad.config, macropad.keys, macropad.board, macropad.daemon, macropad.gui.model, macropad.gui.desktop_apps"
 test -f %{buildroot}%{_datadir}/%{name}/macropad/gui/qml/Main.qml
 test -f %{buildroot}%{_datadir}/%{name}/macropad/gui/qml/Macropad/qmldir
 
@@ -82,15 +84,21 @@ test -f %{buildroot}%{_datadir}/%{name}/macropad/gui/qml/Macropad/qmldir
 %systemd_user_post macropad.service
 # Apply the udev rule now so the pad, uinput and hidraw are usable without a reboot.
 udevadm control --reload >/dev/null 2>&1 || :
-udevadm trigger --subsystem-match=input --subsystem-match=misc --subsystem-match=hidraw >/dev/null 2>&1 || :
+modprobe -q uinput >/dev/null 2>&1 || :
+udevadm trigger --subsystem-match=misc --sysname-match=uinput >/dev/null 2>&1 || :
+udevadm trigger --subsystem-match=input --subsystem-match=hidraw \
+    --property-match=ID_VENDOR_ID=0816 --property-match=ID_MODEL_ID=246f >/dev/null 2>&1 || :
 udevadm settle --timeout=5 >/dev/null 2>&1 || :
-# First install: start the service for everyone already logged in.
+# First install: start the service for logged-in graphical users.
 # (A personal package: the preset above enables it for future logins.)
 if [ $1 -eq 1 ]; then
     for unit in $(systemctl list-units 'user@*.service' --state=running --no-legend --plain 2>/dev/null | cut -d' ' -f1); do
         uid=${unit#user@}; uid=${uid%%.service}
-        user=$(id -nu "$uid" 2>/dev/null) || continue
-        systemctl --user -M "$user@" start macropad.service >/dev/null 2>&1 || :
+        case "$uid" in ''|*[!0-9]*) continue ;; esac
+        [ "$uid" -ge 1000 ] || continue
+        systemctl --user -M "$uid@" is-active -q graphical-session.target || continue
+        systemctl --user -M "$uid@" daemon-reload >/dev/null 2>&1 || :
+        systemctl --user -M "$uid@" start macropad.service >/dev/null 2>&1 || :
     done
 fi
 
@@ -119,6 +127,11 @@ fi
 %{_sysconfdir}/pki/rpm-gpg/RPM-GPG-KEY-djshiye-%{name}
 
 %changelog
+* Tue Dec 01 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.1.2-1
+- Daemon and hardware reliability: event-driven inotify hotplug/config watching, grab/FD leak fixes, safe task/key-up cleanup on shutdown, serialized non-ASCII clipboard paste, HID read/ACK hardening, atomic config saves, and layer-ID preservation on reload
+- Settings app: live app/layer/step state syncing, live Liquid Glass token reloads, serialized board access, keyboard navigation and popover bounds fixes, and QML/appearance rendering optimizations
+- Packaging, tooling, and tests: isolated DNF repo assembly and atomic updates, safer graphical-session post-install service startup, systemd ExecReload support, mock daemon protocol alignment, and expanded regression tests (107 passing)
+
 * Mon Nov 30 2026 Dino Klisura <115914552+djshiye@users.noreply.github.com> - 1.1.1-1
 - Daemon reliability: stable layer IDs, true press/release passthrough, clipboard restore for non-ASCII text, multi-terminal support, and hotplug/reload fixes
 - Settings app: live shortcut validation and preview, lone-modifier recording, per-step Test and Duplicate buttons, safe startup on corrupt config, and non-disruptive layer sync

@@ -115,6 +115,35 @@ class ListTests(Base):
         self.assertEqual(da.data_dirs({"XDG_DATA_HOME": "/h"})[1:],
                          ["/usr/local/share/applications", "/usr/share/applications"])
 
+    def test_semicolon_and_backslash_escapes_in_lists(self):
+        write(
+            self.sys,
+            "esc.desktop",
+            entry("Esc", r"Keywords=a\;b;c\\;d;" + "\n" + r"OnlyShowIn=GNOME\;X;KDE;"),
+        )
+        apps = da.list_apps([self.sys], {**self.env, "XDG_CURRENT_DESKTOP": "KDE"})
+        self.assertEqual(len(apps), 1)
+        self.assertEqual(apps[0].keywords, ("a;b", "c\\", "d"))
+
+    def test_broken_symlink_and_non_executable_tryexec(self):
+        bindir = os.path.join(self.tmp, "bin")
+        os.makedirs(bindir)
+        nonexec = Path(bindir) / "notexec"
+        nonexec.write_text("#!/bin/sh\n")
+        write(self.sys, "broken.desktop", entry("SystemBroken"))
+        os.makedirs(self.user, exist_ok=True)
+        os.symlink(os.path.join(self.tmp, "missing-target"), os.path.join(self.user, "broken.desktop"))
+        write(self.sys, "noexec.desktop", entry("NoExec", "TryExec=notexec"))
+        write(self.sys, "only.desktop", entry("Only", "OnlyShowIn=GNOME;"))
+        apps = da.list_apps([self.user, self.sys], {**self.env, "PATH": bindir, "XDG_CURRENT_DESKTOP": ""})
+        self.assertEqual([a.id for a in apps], ["broken"])
+
+    def test_locale_modifier_and_localized_only_name(self):
+        write(self.sys, "loc.desktop", "[Desktop Entry]\nType=Application\nName[sr_RS@latin]=Lat\nName[sr]=Base\n")
+        apps = da.list_apps([self.sys], {**self.env, "LC_MESSAGES": "sr_RS.UTF-8@latin"})
+        self.assertEqual([a.name for a in apps], ["Lat"])
+        self.assertEqual(da.list_apps([self.sys], {**self.env, "LC_ALL": "C"}), [])
+
 
 def app(id, name, generic="", kw=()):
     return da.DesktopApp(id, name, "", generic, tuple(kw), "")
@@ -144,6 +173,7 @@ class SearchTests(unittest.TestCase):
         self.assertEqual([a.id for a in da.search(self.apps, "notes")], ["ed"])
         self.assertEqual([a.id for a in da.search(self.apps, "text edit")], ["ed"])
         self.assertEqual([a.id for a in da.search(self.apps, "zed")], ["org.x.Zed"])
+        self.assertEqual([a.id for a in da.search(self.apps, "fire text")], ["org.x.Zed"])
         self.assertEqual(da.search(self.apps, "nomatch"), [])
 
     def test_substring_of_name(self):
@@ -155,6 +185,7 @@ class DisplayNameTests(unittest.TestCase):
         apps = [app("a", "Alpha")]
         self.assertEqual(da.display_name(apps, "a"), "Alpha")
         self.assertEqual(da.display_name(apps, "unknown"), "unknown")
+        self.assertEqual(da.index_by_id(apps)["a"].name, "Alpha")
 
 
 if __name__ == "__main__":

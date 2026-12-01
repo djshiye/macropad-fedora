@@ -24,7 +24,8 @@ C.Popup {
         color: Theme.scrim
         Behavior on opacity { NumberAnimation { duration: Theme.tMed } }
     }
-    background: Glass { radius: Theme.cardRadius }
+    background: Glass { id: bg; radius: Theme.cardRadius }
+    onOpened: bg.sync()
     enter: Transition {
         ParallelAnimation {
             NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.tMed; easing.type: Easing.BezierSpline; easing.bezierCurve: Theme.easeOut }

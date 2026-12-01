@@ -53,6 +53,8 @@ T.AbstractButton {
         Text {
             id: metaText
             visible: root.meta !== ""
+            width: Math.min(implicitWidth, Math.max(0, parent.width * 0.45))
+            elide: Text.ElideRight
             anchors.right: tick.visible ? tick.left : parent.right
             anchors.rightMargin: 10
             anchors.verticalCenter: parent.verticalCenter

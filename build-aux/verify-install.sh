@@ -10,6 +10,11 @@
 set -eu
 setup=$1 app=$2 url=$3 evr=$4 legacy=${5:-}
 repo=/etc/yum.repos.d/$app.repo
+dl=
+cleanup() {
+    [ -n "$dl" ] && rm -rf "$dl"
+}
+trap cleanup EXIT
 
 # GitHub Pages can take a minute or two after a deploy to serve the new files.
 install_pkg() {
@@ -29,11 +34,13 @@ new)
     i=0
     while :; do
         rm -f "$repo"
-        dnf config-manager addrepo --from-repofile="$url/$app.repo"
-        grep -q "^baseurl=$url/rpm/\$" "$repo" && break
+        if dnf config-manager addrepo --from-repofile="$url/$app.repo" &&
+           grep -Fxq "baseurl=$url/rpm/" "$repo"; then
+            break
+        fi
         i=$((i + 1))
-        [ "$i" -lt 20 ] || { echo "$url/$app.repo is still the old file" >&2; exit 1; }
-        echo "--- old .repo file still served, retrying in 30 s ($i/20)"
+        [ "$i" -lt 20 ] || { echo "$url/$app.repo is unavailable or still the old file" >&2; exit 1; }
+        echo "--- .repo file not ready yet, retrying in 30 s ($i/20)"
         sleep 30
     done
     cat "$repo"
@@ -54,7 +61,7 @@ EOF
     install_pkg
     echo "--- repository file after the install:"
     cat "$repo"
-    grep -q "^baseurl=$url/rpm/\$" "$repo" || { echo "the package did not take over $repo" >&2; exit 1; }
+    grep -Fxq "baseurl=$url/rpm/" "$repo" || { echo "the package did not take over $repo" >&2; exit 1; }
     ls -l /etc/yum.repos.d/
     # From now on the signed repository and its key are used.
     dnf -y --refresh reinstall "$app-$evr"
@@ -66,7 +73,8 @@ esac
 # The installed package and the one in the repository are signed with our key.
 rpm -q "$app-$evr"
 rpm -q gpg-pubkey --qf '%{NAME}-%{VERSION}-%{RELEASE}\t%{SUMMARY}\n'
-cd "$(mktemp -d)"
+dl=$(mktemp -d)
+cd "$dl"
 dnf download "$app-$evr"
 rpm -K ./*.rpm
 rpm -K ./*.rpm | grep -q 'digests signatures OK'

@@ -47,7 +47,7 @@ Card {
                 kind: "plain"
                 iconName: "more"
                 tip: "More layer options"
-                onClicked: layerMenu.open()
+                onClicked: layerMenu.opened ? layerMenu.close() : layerMenu.open()
                 Popover {
                     id: layerMenu
                     x: more.width - width
@@ -55,9 +55,18 @@ Card {
                     width: 220
                     onOpened: renameItem.forceActiveFocus()
                     contentItem: Column {
-                        MenuItem { id: renameItem; width: parent.width; text: "Rename layer…"; iconName: "pencil"; onClicked: { layerMenu.close(); root.renameLayer() } }
+                        MenuItem {
+                            id: renameItem
+                            width: parent.width
+                            text: "Rename layer…"
+                            iconName: "pencil"
+                            highlighted: activeFocus
+                            KeyNavigation.down: deleteItem.enabled ? deleteItem : null
+                            onClicked: { layerMenu.close(); root.renameLayer() }
+                        }
                         MenuSep { width: parent.width }
                         MenuItem {
+                            id: deleteItem
                             width: parent.width
                             text: "Delete layer…"
                             iconName: "trash"
@@ -65,6 +74,8 @@ Card {
                             enabled: backend.layerIndex !== 0
                             opacity: enabled ? 1 : 0.4
                             meta: backend.layerIndex === 0 ? "Base layer" : ""
+                            highlighted: activeFocus
+                            KeyNavigation.up: renameItem
                             onClicked: { layerMenu.close(); root.deleteLayer() }
                         }
                     }

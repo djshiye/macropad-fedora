@@ -50,18 +50,18 @@ Item {
         y: root.inset
         Repeater {
             id: rep
-            model: root.model
+            model: root.model.length
             delegate: T.AbstractButton {
                 id: item
                 required property int index
-                required property var modelData
+                readonly property var modelData: index < root.model.length ? root.model[index] : ({ label: "", dot: false })
                 readonly property bool current: index === root.currentIndex
                 height: root.itemHeight
                 implicitWidth: Math.max(root.large ? 72 : 60, lbl.implicitWidth + (dot.visible ? 15 : 0) + (root.large ? 36 : 28))
                 hoverEnabled: true
                 focusPolicy: Qt.StrongFocus
                 Accessible.role: Accessible.RadioButton
-                Accessible.name: modelData.label
+                Accessible.name: modelData.label || ""
                 onClicked: root.activated(index)
                 background: FocusRing { shown: item.visualFocus; baseRadius: 9; anchors.margins: -1 }
                 contentItem: Item {
@@ -78,7 +78,7 @@ Item {
                         Text {
                             id: lbl
                             anchors.verticalCenter: parent.verticalCenter
-                            text: item.modelData.label
+                            text: item.modelData.label || ""
                             font.pixelSize: Theme.fsBody
                             font.weight: Font.Medium
                             color: item.current || item.hovered ? Theme.text : Theme.text2

@@ -27,6 +27,15 @@
     </screenshot>
   </screenshots>
   <releases>
+    <release version="1.1.2" date="2026-12-01">
+      <description>
+        <ul>
+          <li>Daemon and HID reliability: event-driven inotify hotplug/config watching, safe key-up and task cleanup, serialized clipboard paste, atomic config writes, and HID frame/ACK hardening</li>
+          <li>Settings app: live editor state and Liquid Glass theme updates, serialized pad memory access, header/popover/keyboard navigation fixes, and lower-overhead rendering</li>
+          <li>Packaging, tooling, and tests: safer RPM post-install activation, atomic signed DNF repo updates, mock daemon alignment, and 107 passing unit tests</li>
+        </ul>
+      </description>
+    </release>
     <release version="1.1.1" date="2026-11-30">
       <description>
         <ul>

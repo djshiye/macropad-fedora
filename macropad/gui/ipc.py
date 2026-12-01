@@ -53,7 +53,7 @@ class Request(QObject):
         self._sock.connected.connect(lambda: self._sock.write(encode(self._msg)))
         self._sock.readyRead.connect(self._on_ready)
         self._sock.errorOccurred.connect(lambda _e: self._finish(None))
-        self._sock.disconnected.connect(lambda: self._finish(None))
+        self._sock.disconnected.connect(self._on_disconnected)
         self._timer = QTimer(self, singleShot=True, interval=timeout_ms, timeout=lambda: self._finish(None))
         self._timer.start()
         self._sock.connectToServer(path)
@@ -62,6 +62,11 @@ class Request(QObject):
         msgs = self._lines.feed(bytes(self._sock.readAll()))
         if msgs:
             self._finish(msgs[0])
+
+    def _on_disconnected(self):
+        if shiboken6.isValid(self._sock) and self._sock.bytesAvailable() > 0:
+            self._on_ready()
+        self._finish(None)
 
     def cancel(self):
         self._cb = None
@@ -72,6 +77,8 @@ class Request(QObject):
             return
         self._done = True
         cb, self._cb = self._cb, None
+        if not shiboken6.isValid(self):
+            return
         try:
             self._timer.stop()
             if self._sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
@@ -96,7 +103,8 @@ class DaemonLink(QObject):
         super().__init__(parent)
         self.path = path or str(C.SOCKET_PATH)
         self._lines = LineBuffer()
-        self._up = False
+        self._up: Optional[bool] = None
+        self._losing = False
         self._sock = QLocalSocket(self)
         self._sock.connected.connect(self._on_connected)
         self._sock.readyRead.connect(self._on_ready)
@@ -124,14 +132,20 @@ class DaemonLink(QObject):
             self.event.emit(msg)
 
     def _lost(self):
-        if not shiboken6.isValid(self._sock):
+        if self._losing or not shiboken6.isValid(self) or not shiboken6.isValid(self._sock):
             return
-        if self._sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
-            self._sock.abort()
-        self._up = False
-        self.event.emit({"event": "status", "daemon": False})
-        if not self._retry.isActive():
-            self._retry.start()
+        self._losing = True
+        try:
+            if self._sock.state() != QLocalSocket.LocalSocketState.UnconnectedState:
+                self._sock.abort()
+            was_up = self._up
+            self._up = False
+            if was_up is not False:
+                self.event.emit({"event": "status", "daemon": False})
+            if not self._retry.isActive():
+                self._retry.start()
+        finally:
+            self._losing = False
 
     def request(self, msg: dict, callback: Callable[[Optional[dict]], None] = lambda r: None,
                 timeout_ms: int = 3000) -> Request:

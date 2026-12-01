@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import os
 import signal
+import socket
 import sys
+import threading
 from pathlib import Path
 
 APP_ID = "io.github.djshiye.Macropad"
@@ -42,7 +44,7 @@ def find_icon() -> Path:
 
 def make_icon_provider():
     """image://appicon/<Icon= value>: an app's icon from the icon theme or an absolute path."""
-    from PySide6.QtCore import QSize
+    from PySide6.QtCore import QSize, Qt
     from PySide6.QtGui import QIcon, QPixmap
     from PySide6.QtQuick import QQuickImageProvider
 
@@ -51,12 +53,13 @@ def make_icon_provider():
             super().__init__(QQuickImageProvider.ImageType.Pixmap)
 
         def requestPixmap(self, name, size, requested):
-            want = requested if requested.isValid() and requested.width() > 0 else QSize(64, 64)
+            want = (requested if requested.isValid() and requested.width() > 0 and requested.height() > 0
+                    else QSize(64, 64))
             icon = QIcon(name) if name.startswith("/") else QIcon.fromTheme(name)
             pm = icon.pixmap(want) if not icon.isNull() else QPixmap()
             if pm.isNull():
                 pm = QPixmap(want)
-                pm.fill(0)
+                pm.fill(Qt.GlobalColor.transparent)
             if size is not None:
                 size.setWidth(pm.width())
                 size.setHeight(pm.height())
@@ -97,7 +100,7 @@ def main(argv=None):
     os.environ.setdefault("QML_DISK_CACHE_PATH", str(cache_root / "macropad" / f"qmlcache-{qml_digest()}"))
 
     try:
-        from PySide6.QtCore import QTimer, QUrl, QtMsgType, qInstallMessageHandler
+        from PySide6.QtCore import QSocketNotifier, QTimer, QUrl, QtMsgType, qInstallMessageHandler
         from PySide6.QtGui import QGuiApplication, QIcon
         from PySide6.QtQml import QQmlApplicationEngine
         from PySide6.QtQuickControls2 import QQuickStyle
@@ -105,12 +108,14 @@ def main(argv=None):
         print("macropad-settings needs PySide6: sudo dnf install python3-pyside6", file=sys.stderr)
         return 1
 
+    collect_warnings = args.selftest or bool(args.screenshot)
     warnings = []
 
     def on_message(mode, ctx, msg):
-        qml = (ctx.file or "").endswith(".qml") or msg.startswith("qml:") or ".qml:" in msg
-        if mode in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg) and qml:
-            warnings.append(msg)
+        if collect_warnings and mode in (QtMsgType.QtWarningMsg, QtMsgType.QtCriticalMsg, QtMsgType.QtFatalMsg):
+            qml = (ctx.file or "").endswith(".qml") or msg.startswith("qml:") or ".qml:" in msg
+            if qml:
+                warnings.append(msg)
         if mode != QtMsgType.QtDebugMsg or os.environ.get("MACROPAD_DEBUG"):
             loc = f"{ctx.file}:{ctx.line}: " if ctx.file else ""
             print(f"{loc}{msg}", file=sys.stderr, flush=True)
@@ -131,25 +136,28 @@ def main(argv=None):
     QQuickStyle.setStyle("Basic")
     setup_fonts(app)
 
-    from .appearance import Appearance, LiquidGlass, gsettings_get
+    from .appearance import Appearance, LiquidGlass
     from .backend import Controller
     from .ipc import DaemonLink
 
-    theme = gsettings_get("org.gnome.desktop.interface", "icon-theme")
-    QIcon.setThemeName(theme or "Adwaita")
+    appearance = Appearance(args.theme)
+    QIcon.setThemeName(appearance.icon_theme or "Adwaita")
     QIcon.setFallbackThemeName("hicolor")
     icon_path = find_icon()
     app.setWindowIcon(QIcon(str(icon_path)))
 
     engine = QQmlApplicationEngine()
     engine.addImageProvider("appicon", make_icon_provider())
-    appearance = Appearance(args.theme, engine)
+    appearance.setParent(engine)
     glass = LiquidGlass(parent=engine)
     link = DaemonLink(args.socket)
     backend = Controller(link, parent=engine)
+    if args.selftest:
+        backend._save_fn = lambda cfg: None
     if args.layer is not None:
         backend.selectLayer(args.layer)
-    backend.selectControl(args.select)
+    if args.select != "k1":
+        backend.selectControl(args.select)
     if args.open_step >= 0:
         backend.setOpenStep(args.open_step)
         backend._rebuild()
@@ -178,9 +186,28 @@ def main(argv=None):
     backend.start()
     win.show()
 
-    signal.signal(signal.SIGINT, signal.SIG_DFL)
     app.aboutToQuit.connect(backend.flush)
     app.aboutToQuit.connect(appearance.shutdown)
+
+    sig_r = sig_w = None
+    old_wakeup = -1
+    old_sigint = None
+    if threading.current_thread() is threading.main_thread():
+        sig_r, sig_w = socket.socketpair()
+        sig_r.setblocking(False)
+        sig_w.setblocking(False)
+        old_wakeup = signal.set_wakeup_fd(sig_w.fileno(), warn_on_full_buffer=False)
+        notifier = QSocketNotifier(sig_r.fileno(), QSocketNotifier.Type.Read, app)
+
+        def on_signal():
+            try:
+                sig_r.recv(64)
+            except OSError:
+                pass
+            app.quit()
+
+        notifier.activated.connect(on_signal)
+        old_sigint = signal.signal(signal.SIGINT, lambda *_: None)
 
     if args.selftest:
         def exercise():
@@ -226,7 +253,15 @@ def main(argv=None):
             app.exit(0 if ok and not warnings and not errors else 2)
         QTimer.singleShot(args.delay_ms, grab)
 
-    return app.exec()
+    try:
+        return app.exec()
+    finally:
+        if sig_r is not None:
+            if old_sigint is not None:
+                signal.signal(signal.SIGINT, old_sigint)
+            signal.set_wakeup_fd(old_wakeup)
+            sig_r.close()
+            sig_w.close()
 
 
 if __name__ == "__main__":

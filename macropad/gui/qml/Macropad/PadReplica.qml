@@ -63,13 +63,14 @@ Item {
             spacing: 10 * root.k
             Repeater {
                 id: keys
-                model: root.items.slice(0, 6)
+                model: 6
                 delegate: PadKey {
-                    required property var modelData
-                    item: modelData
+                    required property int index
+                    readonly property var itemData: index < root.items.length ? root.items[index] : ({})
+                    item: itemData
                     k: root.k
-                    selected: root.selected === modelData.id
-                    onClicked: root.picked(modelData.id)
+                    selected: root.selected === (itemData.id || "")
+                    onClicked: if (itemData.id) root.picked(itemData.id)
                 }
             }
         }
